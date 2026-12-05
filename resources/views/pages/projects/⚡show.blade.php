@@ -21,6 +21,14 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
         abort_if($project->team_id !== $this->team->id, 404);
 
         $this->project = $project;
+
+
+            $this->redirectRoute('projects.records.index', [
+            'current_team' => $this->team->uuid,
+            'project'      => $project,
+        ]);
+
+
     }
 
     public function updatingSearch(): void

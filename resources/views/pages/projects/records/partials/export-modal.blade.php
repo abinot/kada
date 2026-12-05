@@ -24,6 +24,7 @@
         @endif
 
         <div class="space-y-2">
+            {{-- JSON --}}
             <button
                 type="button"
                 wire:click="exportProject('json')"
@@ -36,6 +37,7 @@
                 </div>
             </button>
 
+            {{-- NDJSON --}}
             <button
                 type="button"
                 wire:click="exportProject('ndjson')"
@@ -48,6 +50,7 @@
                 </div>
             </button>
 
+            {{-- SQLite --}}
             <button
                 type="button"
                 wire:click="exportProject('sqlite')"
@@ -57,6 +60,19 @@
                 <div class="flex-1">
                     <div class="font-medium">SQLite</div>
                     <div class="text-xs text-neutral-500">دیتابیس مستقل — قابل بازکردن هرجا</div>
+                </div>
+            </button>
+
+            {{-- CSV --}}
+            <button
+                type="button"
+                wire:click="exportProject('csv')"
+                class="w-full flex items-center gap-3 p-3 rounded-md border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-start"
+            >
+                <flux:icon name="table-cells" class="size-5 text-teal-600" />
+                <div class="flex-1">
+                    <div class="font-medium">CSV</div>
+                    <div class="text-xs text-neutral-500">صفحه‌گسترده — سازگار با Excel و Google Sheets</div>
                 </div>
             </button>
         </div>
@@ -77,6 +93,9 @@
                     SQLite
                 </flux:button>
             </div>
+            <flux:text class="text-[11px] text-neutral-400 mt-2">
+                خروجی CSV برای کل میزکار پشتیبانی نمی‌شود.
+            </flux:text>
         </div>
 
         <div class="flex justify-end">

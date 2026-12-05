@@ -67,7 +67,7 @@ new #[Layout('layouts.app')] #[Title('پروژه جدید')] class extends Compo
                     ذخیره
                 </flux:button>
                 <flux:button
-                    :href="route('dashboard', ['current_team' => $team->uuid])"
+                    :href="route('khoneh', ['current_team' => $team->uuid])"
                     variant="ghost"
                     wire:navigate
                 >

@@ -13,6 +13,7 @@ class RecordExporter
 {
     /**
      * Export رکوردهای یک پروژه
+     * فرمت‌ها: json | ndjson | sqlite | csv
      *
      * @param  array<int, string>  $columns  اگر خالی باشد، همه‌ی کلیدها
      */
@@ -28,12 +29,20 @@ class RecordExporter
 
     /**
      * Export کل تیم (workspace) - همه‌ی پروژه‌ها
+     * ⚠️ CSV برای این سطح پشتیبانی نمی‌شود (فقط json | ndjson | sqlite)
      */
     public function exportTeam(
         Team $team,
         array $columns = [],
         string $format = 'json',
     ): StreamedResponse|BinaryFileResponse {
+        if ($format === 'csv') {
+            throw new \InvalidArgumentException(
+                'CSV export is not supported at the workspace level. '.
+                'Use exportProject() or exportSelection() instead.'
+            );
+        }
+
         $projects = $team->projects()->with(['records.values'])->get();
 
         return $this->exportWorkspace($team, $projects, $columns, $format);
@@ -41,6 +50,7 @@ class RecordExporter
 
     /**
      * Export یک مجموعه‌ی دلخواه از رکوردها (مثلاً selected records)
+     * فرمت‌ها: json | ndjson | sqlite | csv
      */
     public function exportSelection(
         Collection $records,
@@ -165,6 +175,10 @@ class RecordExporter
             return $this->streamSqlite($data, $filename);
         }
 
+        if ($format === 'csv') {
+            return $this->streamCsv($data, $filename);
+        }
+
         return response()->streamDownload(function () use ($data, $format) {
             if ($format === 'ndjson') {
                 foreach ($data as $row) {
@@ -177,6 +191,120 @@ class RecordExporter
             'Content-Type' => $format === 'ndjson' ? 'application/x-ndjson' : 'application/json',
         ]);
     }
+
+    // ================ CSV ================
+
+    /**
+     * تولید CSV با flatten کردن داده‌های تودرتو (data.contact.phone و …)
+     */
+    protected function streamCsv(array $data, string $filename): StreamedResponse
+    {
+        $columns = $this->collectCsvColumns($data);
+
+        return response()->streamDownload(function () use ($data, $columns) {
+            $handle = fopen('php://output', 'w');
+
+            // UTF-8 BOM برای نمایش صحیح فارسی در Excel
+            fwrite($handle, "\xEF\xBB\xBF");
+
+            // سرستون‌ها
+            fputcsv($handle, $columns, ',', '"', '\\');
+
+            // ردیف‌های داده
+            foreach ($data as $row) {
+                $line = [];
+                foreach ($columns as $column) {
+                    $line[] = $this->csvValue(data_get($row, $column));
+                }
+                fputcsv($handle, $line, ',', '"', '\\');
+            }
+
+            fclose($handle);
+        }, $filename, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+        ]);
+    }
+
+    /**
+     * جمع‌آوری همه‌ی مسیرهای ستون‌ها از روی همه‌ی ردیف‌ها
+     */
+    protected function collectCsvColumns(array $data): array
+    {
+        $columns = [];
+
+        foreach ($data as $row) {
+            $this->flattenRowKeys($row, '', $columns);
+        }
+
+        return array_keys($columns);
+    }
+
+    /**
+     * flatten کردن کلیدها به صورت dot notation
+     * آرایه‌های انجمنی (assoc) بازگشتی، لیست‌ها به‌عنوان مقدار نگه داشته می‌شوند
+     */
+    protected function flattenRowKeys(array $data, string $prefix, array &$columns): void
+    {
+        foreach ($data as $key => $value) {
+            $path = $prefix === '' ? (string) $key : $prefix.'.'.$key;
+
+            if (is_array($value) && $this->isAssoc($value)) {
+                $this->flattenRowKeys($value, $path, $columns);
+            } else {
+                $columns[$path] = true;
+            }
+        }
+    }
+
+    protected function isAssoc(array $arr): bool
+    {
+        if ($arr === []) {
+            return false;
+        }
+
+        return array_keys($arr) !== range(0, count($arr) - 1);
+    }
+
+    /**
+     * تبدیل مقدار به رشته‌ی امن برای CSV
+     * - null → خالی
+     * - تاریخ → فرمت خوانا
+     * - bool → 0/1
+     * - آرایه/آبجکت → JSON
+     * - محافظت در برابر CSV Injection
+     */
+    protected function csvValue(mixed $value): string
+    {
+        if ($value === null) {
+            return '';
+        }
+
+        if ($value instanceof \DateTimeInterface) {
+            return $value->format('Y-m-d H:i:s');
+        }
+
+        if (is_bool($value)) {
+            return $value ? '1' : '0';
+        }
+
+        if (is_array($value) || is_object($value)) {
+            return json_encode($value, JSON_UNESCAPED_UNICODE) ?: '';
+        }
+
+        $string = (string) $value;
+
+        // محافظت از CSV Injection برای مقادیری که با کاراکترهای خطرناک شروع می‌شوند
+        // (به‌جز اعدادی که با - شروع می‌شوند)
+        if ($string !== '' && ! is_numeric($string)
+            && in_array($string[0], ['=', '+', '-', '@', "\t", "\r"], true)
+        ) {
+            $string = "'".$string;
+        }
+
+        return $string;
+    }
+
+    // ================ SQLite (بدون تغییر) ================
 
     protected function streamSqlite(array $data, string $filename): BinaryFileResponse
     {
@@ -214,7 +342,6 @@ class RecordExporter
 
         $pdo->beginTransaction();
 
-        // نگاشت values به uuid برای parent
         foreach ($data as $row) {
             $stmtR->execute([
                 $row['uuid'],

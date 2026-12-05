@@ -73,7 +73,7 @@ new #[Layout('layouts.app')] #[Title('ویرایش رکورد')] class extends C
         $this->validate([
             'title' => 'nullable|string|max:255',
             'note' => 'nullable|string',
-            'rows.*.key' => 'nullable|string|max:100|regex:/^[a-z][a-z0-9_.]*$/',
+            'rows.*.key' => 'nullable|string|max:100', // |regex:/^[a-z][a-z0-9_.]*$/
             'rows.*.value' => 'nullable',
         ]);
 

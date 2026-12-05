@@ -461,85 +461,129 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
         }
     }
 
-    // ================= Export =================
+// ================= Export =================
 
-    public function exportProject(string $format = 'json')
-    {
-        $columns = ! empty($this->selectedExportColumns)
-            ? $this->selectedExportColumns
-            : $this->selectedColumns;
+public function exportProject(string $format = 'json')
+{
+    $columns = ! empty($this->selectedExportColumns)
+        ? $this->selectedExportColumns
+        : $this->selectedColumns;
 
-        return app(RecordExporter::class)->exportProject(
-            $this->project,
-            $columns,
-            $format,
+    return app(RecordExporter::class)->exportProject(
+        $this->project,
+        $columns,
+        $format,
+    );
+}
+
+public function exportSelected(string $format = 'json')
+{
+    // CSV فقط برای رکوردهای انتخاب‌شده مجاز است
+    if ($format === 'csv' && empty($this->selectedRecords)) {
+        Flux::toast(
+            variant: 'danger',
+            text: 'برای خروجی CSV ابتدا رکوردها را انتخاب کنید.'
         );
+        return null;
     }
 
-    public function exportSelected(string $format = 'json')
-    {
-        $columns = ! empty($this->selectedExportColumns)
-            ? $this->selectedExportColumns
-            : $this->selectedColumns;
+    $columns = ! empty($this->selectedExportColumns)
+        ? $this->selectedExportColumns
+        : $this->selectedColumns;
 
-        if (! empty($this->selectedRecords)) {
-            $records = $this->project->records()
-                ->whereIn('records.id', $this->selectedRecords)
-                ->with('values')
-                ->get();
-
-            return app(RecordExporter::class)->exportSelection(
-                $records,
-                $columns,
-                $format,
-                'selected-'.$this->project->uuid,
-            );
-        }
-
-        return app(RecordExporter::class)->exportProject(
-            $this->project,
-            $columns,
-            $format,
-        );
-    }
-
-    public function exportWorkspace(string $format = 'json')
-    {
-        return app(RecordExporter::class)->exportTeam(
-            $this->team,
-            [],
-            $format,
-        );
-    }
-
-    // ================= Import batches =================
-
-    #[Computed]
-    public function importBatches()
-    {
-        return ImportBatch::where('project_id', $this->project->id)
-            ->with('user')
-            ->orderByDesc('created_at')
-            ->limit(10)
+    if (! empty($this->selectedRecords)) {
+        $records = $this->project->records()
+            ->whereIn('records.id', $this->selectedRecords)
+            ->with('values')
             ->get();
+
+        return app(RecordExporter::class)->exportSelection(
+            $records,
+            $columns,
+            $format,
+            'selected-'.$this->project->uuid,
+        );
     }
 
-    public function revertBatch(int $batchId): void
-    {
-        $batch = ImportBatch::where('project_id', $this->project->id)
-            ->whereKey($batchId)
-            ->firstOrFail();
+    return app(RecordExporter::class)->exportProject(
+        $this->project,
+        $columns,
+        $format,
+    );
+}
 
-        $count = app(RecordImporter::class)->revert($batch);
-
-        unset($this->records, $this->importBatches);
-        Flux::toast(variant: 'success', text: "{$count} رکورد برگردانده شد.");
+public function exportWorkspace(string $format = 'json')
+{
+    // CSV در سطح workspace پشتیبانی نمی‌شود
+    if ($format === 'csv') {
+        Flux::toast(
+            variant: 'danger',
+            text: 'خروجی CSV برای کل میزکار پشتیبانی نمی‌شود. از JSON، NDJSON یا SQLite استفاده کنید.'
+        );
+        return null;
     }
+
+    return app(RecordExporter::class)->exportTeam(
+        $this->team,
+        [],
+        $format,
+    );
+}
+
+// ================= Import batches =================
+
+#[Computed]
+public function importBatches()
+{
+    return ImportBatch::where('project_id', $this->project->id)
+        ->with('user')
+        ->orderByDesc('created_at')
+        ->limit(10)
+        ->get();
+}
+
+public function revertBatch(int $batchId): void
+{
+    $batch = ImportBatch::where('project_id', $this->project->id)
+        ->whereKey($batchId)
+        ->firstOrFail();
+
+    $count = app(RecordImporter::class)->revert($batch);
+
+    unset($this->records, $this->importBatches);
+    Flux::toast(variant: 'success', text: "{$count} رکورد برگردانده شد.");
+}
 };
 ?>
 
 <div class="p-4 md:p-6 space-y-4">
     {{-- ============ HEADER ============ --}}
+
+
+      {{-- ============ PROJECT STATS ============ --}}
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <flux:card>
+            <flux:text class="text-sm text-neutral-500">کل رکوردها</flux:text>
+            <flux:heading size="lg" class="mt-1">{{ $project->records()->count() }}</flux:heading>
+        </flux:card>
+
+        <flux:card>
+            <flux:text class="text-sm text-neutral-500">کلیدهای یکتا</flux:text>
+            <flux:heading size="lg" class="mt-1">{{ count($availableKeys) }}</flux:heading>
+        </flux:card>
+
+        <flux:card>
+            <flux:text class="text-sm text-neutral-500">آخرین به‌روزرسانی</flux:text>
+            <flux:heading size="lg" class="mt-1 text-sm">{{ $project->updated_at->diffForHumans() }}</flux:heading>
+        </flux:card>
+
+        <flux:card>
+            <flux:text class="text-sm text-neutral-500">ساخته‌شده</flux:text>
+            <flux:heading size="lg" class="mt-1 text-sm">{{ $project->created_at->diffForHumans() }}</flux:heading>
+        </flux:card>
+    </div>
+
+
     <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
             <flux:heading size="xl">
@@ -760,14 +804,33 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
                     <flux:button size="sm" variant="outline" icon="pencil-square" wire:click="openBulkEdit">
                         ویرایش گروهی
                     </flux:button>
-                    <flux:button
-                        size="sm"
-                        variant="outline"
-                        icon="arrow-down-tray"
-                        wire:click="exportSelected('json')"
-                    >
-                        خروجی انتخاب‌شده‌ها
+
+
+
+
+                     {{-- ✅ منوی کشویی خروجی --}}
+                <flux:dropdown>
+                    <flux:button size="sm" variant="outline" icon="arrow-down-tray">
+                        خروجی ({{ count($selectedRecords) }})
                     </flux:button>
+
+                    <flux:menu>
+                        <flux:menu.item wire:click="exportSelected('json')" icon="document-text">
+                            JSON
+                        </flux:menu.item>
+                        <flux:menu.item wire:click="exportSelected('ndjson')" icon="document-text">
+                            NDJSON
+                        </flux:menu.item>
+                        <flux:menu.item wire:click="exportSelected('sqlite')" icon="circle-stack">
+                            SQLite
+                        </flux:menu.item>
+                        <flux:menu.separator />
+                        <flux:menu.item wire:click="exportSelected('csv')" icon="table-cells">
+                            CSV (صفحه‌گسترده)
+                        </flux:menu.item>
+                    </flux:menu>
+                </flux:dropdown>
+
                     <flux:button
                         size="sm"
                         variant="danger"
@@ -803,9 +866,31 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
                 <flux:spacer />
 
                 <flux:modal.trigger name="field-export-modal">
-                    <flux:button size="sm" variant="primary" icon="arrow-down-tray">
-                        خروجی این ستون‌ها
-                    </flux:button>
+                     <flux:dropdown>
+                <flux:button size="sm" variant="primary" icon="arrow-down-tray">
+                    خروجی این ستون‌ها
+                </flux:button>
+
+                <flux:menu>
+                    <flux:menu.item wire:click="exportSelected('json')" icon="document-text">
+                        JSON
+                    </flux:menu.item>
+                    <flux:menu.item wire:click="exportSelected('ndjson')" icon="document-text">
+                        NDJSON
+                    </flux:menu.item>
+                    <flux:menu.item wire:click="exportSelected('sqlite')" icon="circle-stack">
+                        SQLite
+                    </flux:menu.item>
+                    <flux:menu.separator />
+                    <flux:menu.item
+                        wire:click="exportSelected('csv')"
+                        icon="table-cells"
+                        :disabled="empty($selectedRecords)"
+                    >
+                        CSV @if (empty($selectedRecords)) (ابتدا رکورد انتخاب کنید) @endif
+                    </flux:menu.item>
+                </flux:menu>
+            </flux:dropdown>
                 </flux:modal.trigger>
 
                 <flux:button

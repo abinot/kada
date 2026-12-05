@@ -90,7 +90,7 @@ test('team invitations can be accepted', function () {
     $response = Livewire::test('pages::teams.pending-invitations-modal')
         ->call('acceptInvitation', $invitation->code);
 
-    $response->assertRedirect(route('dashboard'));
+    $response->assertRedirect(route('khoneh'));
 
     expect(session('team-invitation-accepted'))->toBeTrue();
 
@@ -118,7 +118,7 @@ test('accepted team invitations cannot be accepted again', function () {
         ->call('acceptInvitation', $invitation->code)
         ->assertHasErrors(['invitation']);
 });
-test('accepted invitation toast is shown on the dashboard', function () {
+test('accepted invitation toast is shown on the khoneh', function () {
     $user = User::factory()->create();
 
     session()->flash('team-invitation-accepted', true);

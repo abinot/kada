@@ -39,10 +39,10 @@ new class extends Component {
 
         $user->switchTeam($team);
 
-        // اگر referer نداریم یا تیم قبلی نبود → dashboard
+        // اگر referer نداریم یا تیم قبلی نبود → khoneh
         $referer = request()->header('Referer');
         if (! $referer || ! $currentTeamUuid) {
-            $this->redirectRoute('dashboard', ['current_team' => $team->uuid], navigate: true);
+            $this->redirectRoute('khoneh', ['current_team' => $team->uuid], navigate: true);
             return;
         }
 
@@ -50,14 +50,14 @@ new class extends Component {
         // از ~ به عنوان delimiter استفاده می‌کنیم تا با # تداخل نکند
         $pattern = '~/'.preg_quote($currentTeamUuid, '~').'(/[^?#]*)?~';
         if (! preg_match($pattern, $referer, $m)) {
-            $this->redirectRoute('dashboard', ['current_team' => $team->uuid], navigate: true);
+            $this->redirectRoute('khoneh', ['current_team' => $team->uuid], navigate: true);
             return;
         }
 
         $path = $m[1] ?? '/';
 
         // فقط مسیرهای مستقل از منابع تیم را نگه دار
-        $safePrefixes = ['/dashboard', '/khoneh', '/settings'];
+        $safePrefixes = ['/khoneh', '/khoneh', '/settings'];
         $isSafe = false;
         foreach ($safePrefixes as $prefix) {
             if (str_starts_with($path, $prefix)) {
@@ -67,7 +67,7 @@ new class extends Component {
         }
 
         if (! $isSafe) {
-            $this->redirectRoute('dashboard', ['current_team' => $team->uuid], navigate: true);
+            $this->redirectRoute('khoneh', ['current_team' => $team->uuid], navigate: true);
             return;
         }
 
