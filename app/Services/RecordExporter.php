@@ -13,7 +13,7 @@ class RecordExporter
 {
     /**
      * Export رکوردهای یک پروژه
-     * فرمت‌ها: json | ndjson | sqlite | csv
+     * فرمت‌ها: json | ndjson | sqlite | csv | xlsx | zip
      *
      * @param  array<int, string>  $columns  اگر خالی باشد، همه‌ی کلیدها
      */
@@ -49,8 +49,91 @@ class RecordExporter
     }
 
     /**
+     * خروجی انتخابی چندفرمتی در یک بسته ZIP
+     *
+     * @param  array<int, string>  $formats
+     */
+    public function exportBundle(
+        Collection $records,
+        array $columns,
+        array $formats,
+        string $nameHint = 'export',
+    ): BinaryFileResponse {
+        $allowed = [
+            'json' => 'JSON — آرایه‌ی آبجکت‌ها، خوانا برای انسان',
+            'ndjson' => 'NDJSON — هر خط یک رکورد، مناسب ورود حجم بالا',
+            'sqlite' => 'SQLite — دیتابیس مستقل و قابل بازکردن در هر ابزار',
+            'csv' => 'CSV — صفحه‌گسترده با ستون‌های مسطح و سازگار با Excel',
+            'xlsx' => 'XLSX — فایل اکسل واقعی با سرستون‌های خوانا',
+        ];
+
+        $formats = array_values(array_unique($formats));
+        $formats = array_values(array_filter($formats, fn (string $format) => in_array($format, array_keys($allowed), true)));
+
+        if ($formats === []) {
+            throw new \InvalidArgumentException('حداقل یک فرمت خروجی معتبر انتخاب کن.');
+        }
+
+        $data = $records->map(fn (Record $record) => $this->recordToArray($record, $columns))->all();
+        $entries = [];
+        $readme = "بسته خروجی کادا\n";
+        $readme .= 'تعداد رکوردها: '.count($data)."\n";
+        $readme .= 'تاریخ خروجی: '.now()->toIso8601String()."\n\n";
+        $readme .= "فرمت‌های انتخاب‌شده:\n";
+
+        foreach ($formats as $format) {
+            $readme .= '- '.$allowed[$format]."\n";
+
+            if ($format === 'json') {
+                $entries['data.json'] = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT) ?: '[]';
+            } elseif ($format === 'ndjson') {
+                $ndjson = '';
+
+                foreach ($data as $row) {
+                    $ndjson .= json_encode($row, JSON_UNESCAPED_UNICODE)."\n";
+                }
+
+                $entries['data.ndjson'] = $ndjson;
+            } elseif ($format === 'sqlite') {
+                $entries['data.sqlite'] = $this->sqliteBytes($data);
+            } elseif ($format === 'csv') {
+                $entries['data.csv'] = $this->csvBytes($data);
+            } elseif ($format === 'xlsx') {
+                $xlsxTmp = $this->xlsxFile([
+                    ['name' => 'رکوردها', 'rows' => $this->tabularRows($data)],
+                ]);
+
+                try {
+                    $contents = file_get_contents($xlsxTmp);
+
+                    if ($contents === false) {
+                        throw new \RuntimeException('ساخت فایل Excel ناموفق بود.');
+                    }
+
+                    $entries['data.xlsx'] = $contents;
+                } finally {
+                    @unlink($xlsxTmp);
+                }
+            }
+        }
+
+        $readme .= "\nفایل‌های موجود در بسته:\n";
+
+        foreach (array_keys($entries) as $name) {
+            $readme .= '- '.$name."\n";
+        }
+
+        $entries['README.txt'] = $readme;
+
+        return $this->zipDownload(
+            $entries,
+            $nameHint.'-'.now()->format('Ymd-His').'.zip',
+        );
+    }
+
+    /**
      * Export یک مجموعه‌ی دلخواه از رکوردها (مثلاً selected records)
-     * فرمت‌ها: json | ndjson | sqlite | csv
+     * فرمت‌ها: json | ndjson | sqlite | csv | xlsx | zip
      */
     public function exportSelection(
         Collection $records,
@@ -82,6 +165,14 @@ class RecordExporter
     ): StreamedResponse|BinaryFileResponse {
         if ($format === 'sqlite') {
             return $this->exportWorkspaceSqlite($team, $projects);
+        }
+
+        if ($format === 'xlsx') {
+            return $this->exportWorkspaceXlsx($team, $projects);
+        }
+
+        if ($format === 'zip') {
+            return $this->exportWorkspaceZip($team, $projects);
         }
 
         $workspace = [
@@ -177,6 +268,14 @@ class RecordExporter
 
         if ($format === 'csv') {
             return $this->streamCsv($data, $filename);
+        }
+
+        if ($format === 'xlsx') {
+            return $this->streamXlsx($data, $filename);
+        }
+
+        if ($format === 'zip') {
+            return $this->streamZip($data, $filename);
         }
 
         return response()->streamDownload(function () use ($data, $format) {
@@ -302,6 +401,448 @@ class RecordExporter
         }
 
         return $string;
+    }
+
+    // ================ XLSX & ZIP ================
+
+    /**
+     * @param  array<int, array<string, mixed>>  $data
+     * @return array<int, array<int, string>>
+     */
+    protected function tabularRows(array $data): array
+    {
+        $columns = $this->collectCsvColumns($data);
+
+        if ($columns === []) {
+            return [];
+        }
+
+        $rows = [$columns];
+
+        foreach ($data as $row) {
+            $line = [];
+
+            foreach ($columns as $column) {
+                $line[] = $this->csvValue(data_get($row, $column));
+            }
+
+            $rows[] = $line;
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $data
+     */
+    protected function streamXlsx(array $data, string $filename): BinaryFileResponse
+    {
+        $tmp = $this->xlsxFile([
+            ['name' => 'رکوردها', 'rows' => $this->tabularRows($data)],
+        ]);
+
+        return response()->download($tmp, $filename, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        ])->deleteFileAfterSend(true);
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $data
+     */
+    protected function streamZip(array $data, string $filename): BinaryFileResponse
+    {
+        $xlsxTmp = $this->xlsxFile([
+            ['name' => 'رکوردها', 'rows' => $this->tabularRows($data)],
+        ]);
+
+        try {
+            $xlsxBytes = file_get_contents($xlsxTmp);
+
+            if ($xlsxBytes === false) {
+                throw new \RuntimeException('ساخت فایل Excel برای بسته ZIP ناموفق بود.');
+            }
+
+            $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+            $ndjson = '';
+
+            foreach ($data as $row) {
+                $ndjson .= json_encode($row, JSON_UNESCAPED_UNICODE)."\n";
+            }
+
+            return $this->zipDownload([
+                'data.json' => $json ?: '[]',
+                'data.ndjson' => $ndjson,
+                'data.csv' => $this->csvBytes($data),
+                'data.xlsx' => $xlsxBytes,
+            ], $filename);
+        } finally {
+            @unlink($xlsxTmp);
+        }
+    }
+
+    protected function exportWorkspaceXlsx(Team $team, Collection $projects): BinaryFileResponse
+    {
+        $sheets = [];
+
+        foreach ($projects as $project) {
+            $recordsData = $project->records
+                ->map(fn (Record $record) => $this->recordToArray($record, []))
+                ->all();
+
+            $sheets[] = [
+                'name' => $project->name,
+                'rows' => $this->tabularRows($recordsData),
+            ];
+        }
+
+        if ($sheets === []) {
+            $sheets[] = ['name' => 'پروژه‌ها', 'rows' => []];
+        }
+
+        $tmp = $this->xlsxFile($sheets);
+        $filename = 'workspace-'.$team->uuid.'-'.now()->format('Ymd-His').'.xlsx';
+
+        return response()->download($tmp, $filename, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        ])->deleteFileAfterSend(true);
+    }
+
+    protected function exportWorkspaceZip(Team $team, Collection $projects): BinaryFileResponse
+    {
+        $workspace = [
+            '_meta' => [
+                'exported_at' => now()->toIso8601String(),
+                'team_uuid' => $team->uuid,
+                'team_name' => $team->name,
+                'projects_count' => $projects->count(),
+                'total_records' => $projects->sum(fn ($project) => $project->records->count()),
+            ],
+            'projects' => $projects->map(fn (Project $project) => [
+                'uuid' => $project->uuid,
+                'name' => $project->name,
+                'description' => $project->description,
+                'created_at' => $project->created_at->toIso8601String(),
+                'records' => $project->records
+                    ->map(fn (Record $record) => $this->recordToArray($record, []))
+                    ->all(),
+            ])->all(),
+        ];
+
+        $ndjson = '';
+        foreach ($projects as $project) {
+            foreach ($project->records as $record) {
+                $row = $this->recordToArray($record, []);
+                $row['_project_uuid'] = $project->uuid;
+                $row['_project_name'] = $project->name;
+                $ndjson .= json_encode($row, JSON_UNESCAPED_UNICODE)."\n";
+            }
+        }
+
+        $sheets = [];
+
+        foreach ($projects as $project) {
+            $recordsData = $project->records
+                ->map(fn (Record $record) => $this->recordToArray($record, []))
+                ->all();
+
+            $sheets[] = [
+                'name' => $project->name,
+                'rows' => $this->tabularRows($recordsData),
+            ];
+        }
+
+        if ($sheets === []) {
+            $sheets[] = ['name' => 'پروژه‌ها', 'rows' => []];
+        }
+
+        $xlsxTmp = $this->xlsxFile($sheets);
+
+        try {
+            $xlsxBytes = file_get_contents($xlsxTmp);
+
+            if ($xlsxBytes === false) {
+                throw new \RuntimeException('ساخت فایل Excel برای بسته ZIP ناموفق بود.');
+            }
+
+            return $this->zipDownload([
+                'workspace.json' => json_encode($workspace, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT) ?: '{}',
+                'workspace.ndjson' => $ndjson,
+                'workspace.xlsx' => $xlsxBytes,
+            ], 'workspace-'.$team->uuid.'-'.now()->format('Ymd-His').'.zip');
+        } finally {
+            @unlink($xlsxTmp);
+        }
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $data
+     */
+    protected function sqliteBytes(array $data): string
+    {
+        $tmp = tempnam(sys_get_temp_dir(), 'bundle_').'.sqlite';
+        $pdo = new \PDO('sqlite:'.$tmp);
+        $pdo->exec('
+            CREATE TABLE records (
+                id INTEGER PRIMARY KEY,
+                uuid TEXT UNIQUE,
+                title TEXT,
+                note TEXT,
+                created_at TEXT,
+                updated_at TEXT,
+                data_json TEXT
+            );
+        ');
+
+        $stmt = $pdo->prepare('INSERT INTO records (uuid, title, note, created_at, updated_at, data_json) VALUES (?,?,?,?,?,?)');
+        $pdo->beginTransaction();
+
+        foreach ($data as $row) {
+            $stmt->execute([
+                $row['uuid'],
+                $row['title'],
+                $row['note'],
+                $row['created_at'],
+                $row['updated_at'],
+                json_encode($row['data'], JSON_UNESCAPED_UNICODE),
+            ]);
+        }
+
+        $pdo->commit();
+        $pdo = null;
+
+        $contents = file_get_contents($tmp);
+        @unlink($tmp);
+
+        if ($contents === false) {
+            throw new \RuntimeException('ساخت فایل SQLite برای بسته ZIP ناموفق بود.');
+        }
+
+        return $contents;
+    }
+
+    /**
+     * @param  array<int, array{name: string, rows: array<int, array<int, string>>}>  $sheets
+     */
+    protected function xlsxFile(array $sheets): string
+    {
+        $sheets = array_values($sheets);
+
+        if ($sheets === []) {
+            $sheets = [['name' => 'Sheet1', 'rows' => []]];
+        }
+
+        $base = tempnam(sys_get_temp_dir(), 'xlsx_');
+
+        if ($base === false) {
+            throw new \RuntimeException('ساخت فایل موقت Excel ناموفق بود.');
+        }
+
+        $path = $base.'.xlsx';
+        @unlink($base);
+
+        $zip = new \ZipArchive;
+
+        if ($zip->open($path, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
+            throw new \RuntimeException('باز کردن فایل Excel ناموفق بود.');
+        }
+
+        $count = count($sheets);
+        $usedNames = [];
+
+        $contentTypes = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            .'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            .'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            .'<Default Extension="xml" ContentType="application/xml"/>'
+            .'<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            .'<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>';
+
+        for ($i = 1; $i <= $count; $i++) {
+            $contentTypes .= '<Override PartName="/xl/worksheets/sheet'.$i.'.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>';
+        }
+
+        $contentTypes .= '</Types>';
+
+        $workbook = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            .'<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            .'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>';
+
+        $workbookRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            .'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">';
+
+        foreach ($sheets as $index => $sheet) {
+            $number = $index + 1;
+            $name = $this->uniqueSheetName((string) ($sheet['name'] ?? ''), $number, $usedNames);
+            $usedNames[] = $name;
+
+            $workbook .= '<sheet name="'.$this->xmlValue($name).'" sheetId="'.$number.'" r:id="rId'.$number.'"/>';
+            $workbookRels .= '<Relationship Id="rId'.$number.'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet'.$number.'.xml"/>';
+
+            $xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                .'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>';
+
+            foreach (($sheet['rows'] ?? []) as $rowIndex => $row) {
+                $rowNumber = $rowIndex + 1;
+                $xml .= '<row r="'.$rowNumber.'">';
+
+                foreach ($row as $colIndex => $value) {
+                    $ref = $this->columnLetter((int) $colIndex + 1).$rowNumber;
+                    $style = $rowNumber === 1 ? ' s="1"' : '';
+                    $xml .= '<c r="'.$ref.'" t="inlineStr"'.$style.'><is><t xml:space="preserve">'
+                        .$this->xmlValue((string) $value).'</t></is></c>';
+                }
+
+                $xml .= '</row>';
+            }
+
+            $xml .= '</sheetData></worksheet>';
+
+            if (! $zip->addFromString('xl/worksheets/sheet'.$number.'.xml', $xml)) {
+                $zip->close();
+                @unlink($path);
+
+                throw new \RuntimeException('نوشتن برگه Excel ناموفق بود.');
+            }
+        }
+
+        $workbook .= '</sheets></workbook>';
+
+        $workbookRels .= '<Relationship Id="rId'.($count + 1).'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>';
+
+        $rootRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            .'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            .'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+            .'</Relationships>';
+
+        $styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            .'<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            .'<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
+            .'<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+            .'<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+            .'<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+            .'<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>'
+            .'</styleSheet>';
+
+        $zip->addFromString('[Content_Types].xml', $contentTypes);
+        $zip->addFromString('_rels/.rels', $rootRels);
+        $zip->addFromString('xl/workbook.xml', $workbook);
+        $zip->addFromString('xl/_rels/workbook.xml.rels', $workbookRels);
+        $zip->addFromString('xl/styles.xml', $styles);
+
+        if (! $zip->close()) {
+            @unlink($path);
+
+            throw new \RuntimeException('بسته‌بندی فایل Excel ناموفق بود.');
+        }
+
+        return $path;
+    }
+
+    /**
+     * @param  array<string, string>  $entries
+     */
+    protected function zipDownload(array $entries, string $filename): BinaryFileResponse
+    {
+        $base = tempnam(sys_get_temp_dir(), 'zip_');
+
+        if ($base === false) {
+            throw new \RuntimeException('ساخت فایل موقت ZIP ناموفق بود.');
+        }
+
+        $path = $base.'.zip';
+        @unlink($base);
+
+        $zip = new \ZipArchive;
+
+        if ($zip->open($path, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
+            throw new \RuntimeException('ساخت فایل ZIP ناموفق بود.');
+        }
+
+        foreach ($entries as $name => $contents) {
+            $zip->addFromString($name, $contents);
+        }
+
+        if (! $zip->close()) {
+            @unlink($path);
+
+            throw new \RuntimeException('بسته‌بندی ZIP ناموفق بود.');
+        }
+
+        return response()->download($path, $filename, [
+            'Content-Type' => 'application/zip',
+        ])->deleteFileAfterSend(true);
+    }
+
+    /**
+     * @param  array<int, string>  $usedNames
+     */
+    protected function uniqueSheetName(string $name, int $fallback, array $usedNames): string
+    {
+        $name = preg_replace('/[\[\]\*:\?\/\\\\]/u', ' ', $name) ?? '';
+        $name = trim($name);
+        $name = $name === '' ? 'Sheet'.$fallback : $name;
+        $name = mb_substr($name, 0, 31);
+        $base = $name;
+        $counter = 2;
+
+        while (in_array($name, $usedNames, true)) {
+            $suffix = ' ('.$counter.')';
+            $name = mb_substr($base, 0, 31 - mb_strlen($suffix)).$suffix;
+            $counter++;
+        }
+
+        return $name;
+    }
+
+    protected function columnLetter(int $number): string
+    {
+        $letters = '';
+
+        while ($number > 0) {
+            $number--;
+            $letters = chr(65 + ($number % 26)).$letters;
+            $number = intdiv($number, 26);
+        }
+
+        return $letters;
+    }
+
+    protected function xmlValue(string $value): string
+    {
+        $value = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F]/', '', $value) ?? '';
+
+        return htmlspecialchars($value, ENT_XML1 | ENT_QUOTES, 'UTF-8');
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $data
+     */
+    protected function csvBytes(array $data): string
+    {
+        $columns = $this->collectCsvColumns($data);
+        $handle = fopen('php://temp', 'w+');
+
+        if ($handle === false) {
+            throw new \RuntimeException('ساخت CSV ناموفق بود.');
+        }
+
+        fwrite($handle, "\xEF\xBB\xBF");
+        fputcsv($handle, $columns, ',', '"', '\\');
+
+        foreach ($data as $row) {
+            $line = [];
+
+            foreach ($columns as $column) {
+                $line[] = $this->csvValue(data_get($row, $column));
+            }
+
+            fputcsv($handle, $line, ',', '"', '\\');
+        }
+
+        rewind($handle);
+        $contents = stream_get_contents($handle) ?: '';
+        fclose($handle);
+
+        return $contents;
     }
 
     // ================ SQLite (بدون تغییر) ================

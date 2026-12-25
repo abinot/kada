@@ -2,6 +2,7 @@
 
 use App\Models\Project;
 use Livewire\Attributes\Computed;
+use App\Support\TeamContext;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Component;
@@ -15,7 +16,7 @@ new #[Layout('layouts.app')] #[Title('پروژه‌ها')] class extends Compone
 
     public function mount(): void
     {
-        $this->team = auth()->user()->currentTeam;
+        $this->team = TeamContext::resolve($project ?? null);
         abort_if(! $this->team, 403, 'تیم فعلی انتخاب نشده است.');
     }
 
@@ -30,8 +31,8 @@ new #[Layout('layouts.app')] #[Title('پروژه‌ها')] class extends Compone
 };
 ?>
 
-<div class="p-4 md:p-6 space-y-6">
-    <div class="flex items-center justify-between">
+<div class="p-3 sm:p-4 md:p-6 space-y-6">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
             <flux:heading size="xl">پروژه‌ها</flux:heading>
             <flux:subheading>پروژه‌های تیم «{{ $team->name }}»</flux:subheading>

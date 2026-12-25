@@ -16,7 +16,7 @@ test('profile information can be updated', function () {
 
     $response = Livewire::test('pages::settings.profile')
         ->set('name', 'Test User')
-        ->set('email', 'test@example.com')
+        ->set('phone', '۰۹۱۲۵۵۵۵۵۵۵')
         ->call('updateProfileInformation');
 
     $response->assertHasNoErrors();
@@ -24,23 +24,22 @@ test('profile information can be updated', function () {
     $user->refresh();
 
     expect($user->name)->toEqual('Test User');
-    expect($user->email)->toEqual('test@example.com');
-    expect($user->email_verified_at)->toBeNull();
+    expect($user->phone)->toEqual('09125555555');
 });
 
-test('email verification status is unchanged when email address is unchanged', function () {
+test('profile phone must be unique', function () {
+    $other = User::factory()->create();
     $user = User::factory()->create();
 
     $this->actingAs($user);
 
-    $response = Livewire::test('pages::settings.profile')
-        ->set('name', 'Test User')
-        ->set('email', $user->email)
-        ->call('updateProfileInformation');
+    Livewire::test('pages::settings.profile')
+        ->set('name', 'Unique User')
+        ->set('phone', $other->phone)
+        ->call('updateProfileInformation')
+        ->assertHasErrors(['phone']);
 
-    $response->assertHasNoErrors();
-
-    expect($user->refresh()->email_verified_at)->not->toBeNull();
+    expect($user->fresh()->phone)->not->toBe($other->phone);
 });
 
 test('user can delete their account', function () {
@@ -49,7 +48,7 @@ test('user can delete their account', function () {
     $this->actingAs($user);
 
     $response = Livewire::test('pages::settings.delete-user-modal')
-        ->set('password', 'password')
+        ->set('confirmed', true)
         ->call('deleteUser');
 
     $response
@@ -60,16 +59,16 @@ test('user can delete their account', function () {
     expect(auth()->check())->toBeFalse();
 });
 
-test('correct password must be provided to delete account', function () {
+test('confirmation must be checked to delete account', function () {
     $user = User::factory()->create();
 
     $this->actingAs($user);
 
     $response = Livewire::test('pages::settings.delete-user-modal')
-        ->set('password', 'wrong-password')
+        ->set('confirmed', false)
         ->call('deleteUser');
 
-    $response->assertHasErrors(['password']);
+    $response->assertHasErrors(['confirmed']);
 
     expect($user->fresh())->not->toBeNull();
 });

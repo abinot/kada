@@ -4,13 +4,9 @@ use App\Enums\TeamRole;
 use App\Models\Team;
 use App\Models\TeamInvitation;
 use App\Models\User;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Support\Facades\Notification;
 use Livewire\Livewire;
 
 test('team invitations can be created', function () {
-    Notification::fake();
-
     $owner = User::factory()->create();
     $team = Team::factory()->create();
 
@@ -19,14 +15,14 @@ test('team invitations can be created', function () {
     $this->actingAs($owner);
 
     Livewire::test('pages::teams.invite-member-modal', ['team' => $team])
-        ->set('inviteEmail', 'invited@example.com')
+        ->set('invitePhone', '09123333333')
         ->set('inviteRole', TeamRole::Member->value)
         ->call('createInvitation')
         ->assertHasNoErrors();
 
     $this->assertDatabaseHas('team_invitations', [
         'team_id' => $team->id,
-        'email' => 'invited@example.com',
+        'phone' => '09123333333',
         'role' => TeamRole::Member->value,
     ]);
 });
@@ -42,7 +38,7 @@ test('team invitations cannot be created by members', function () {
     $this->actingAs($member);
 
     Livewire::test('pages::teams.invite-member-modal', ['team' => $team])
-        ->set('inviteEmail', 'invited@example.com')
+        ->set('invitePhone', '09123333333')
         ->set('inviteRole', TeamRole::Member->value)
         ->call('createInvitation')
         ->assertForbidden();
@@ -73,14 +69,14 @@ test('team invitations can be cancelled by owner', function () {
 
 test('team invitations can be accepted', function () {
     $owner = User::factory()->create();
-    $invitedUser = User::factory()->create(['email' => 'invited@example.com']);
+    $invitedUser = User::factory()->create(['phone' => '09123333333']);
     $team = Team::factory()->create();
 
     $team->members()->attach($owner, ['role' => TeamRole::Owner->value]);
 
     $invitation = TeamInvitation::factory()->create([
         'team_id' => $team->id,
-        'email' => 'invited@example.com',
+        'phone' => '09123333333',
         'role' => TeamRole::Member,
         'invited_by' => $owner->id,
     ]);
@@ -101,14 +97,14 @@ test('team invitations can be accepted', function () {
 
 test('accepted team invitations cannot be accepted again', function () {
     $owner = User::factory()->create();
-    $invitedUser = User::factory()->create(['email' => 'invited@example.com']);
+    $invitedUser = User::factory()->create(['phone' => '09123333333']);
     $team = Team::factory()->create();
 
     $team->members()->attach($owner, ['role' => TeamRole::Owner->value]);
 
     $invitation = TeamInvitation::factory()->accepted()->create([
         'team_id' => $team->id,
-        'email' => 'invited@example.com',
+        'phone' => '09123333333',
         'invited_by' => $owner->id,
     ]);
 
@@ -131,14 +127,14 @@ test('accepted invitation toast is shown on the khoneh', function () {
 
 test('pending invitations excludes expired invitations without deleting them', function () {
     $owner = User::factory()->create();
-    $invitedUser = User::factory()->create(['email' => 'invited@example.com']);
+    $invitedUser = User::factory()->create(['phone' => '09123333333']);
     $team = Team::factory()->create(['name' => 'Expired Team']);
 
     $team->members()->attach($owner, ['role' => TeamRole::Owner->value]);
 
     $invitation = TeamInvitation::factory()->expired()->create([
         'team_id' => $team->id,
-        'email' => 'invited@example.com',
+        'phone' => '09123333333',
         'invited_by' => $owner->id,
     ]);
 
@@ -154,14 +150,14 @@ test('pending invitations excludes expired invitations without deleting them', f
 
 test('team invitations cannot be accepted by user that wasnt invited', function () {
     $owner = User::factory()->create();
-    $uninvitedUser = User::factory()->create(['email' => 'uninvited@example.com']);
+    $uninvitedUser = User::factory()->create(['phone' => '09124444444']);
     $team = Team::factory()->create();
 
     $team->members()->attach($owner, ['role' => TeamRole::Owner->value]);
 
     $invitation = TeamInvitation::factory()->create([
         'team_id' => $team->id,
-        'email' => 'invited@example.com',
+        'phone' => '09123333333',
         'invited_by' => $owner->id,
     ]);
 
@@ -177,14 +173,14 @@ test('team invitations cannot be accepted by user that wasnt invited', function 
 
 test('expired invitations cannot be accepted', function () {
     $owner = User::factory()->create();
-    $invitedUser = User::factory()->create(['email' => 'invited@example.com']);
+    $invitedUser = User::factory()->create(['phone' => '09123333333']);
     $team = Team::factory()->create();
 
     $team->members()->attach($owner, ['role' => TeamRole::Owner->value]);
 
     $invitation = TeamInvitation::factory()->expired()->create([
         'team_id' => $team->id,
-        'email' => 'invited@example.com',
+        'phone' => '09123333333',
         'invited_by' => $owner->id,
     ]);
 

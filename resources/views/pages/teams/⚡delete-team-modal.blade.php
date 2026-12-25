@@ -24,7 +24,7 @@ new class extends Component {
     #[Computed]
     public function deleteConfirmLabel(): string
     {
-        return __('Type ":name" to confirm', ['name' => $this->team->name]);
+        return "برای تأیید حذف، «{$this->team->name}» را تایپ کن";
     }
 
     public function deleteTeam(): void
@@ -36,7 +36,7 @@ new class extends Component {
         ]);
 
         if ($validated['deleteName'] !== $this->team->name) {
-            $this->addError('deleteName', __('The team name does not match.'));
+            $this->addError('deleteName', 'نام تیم با مقدار واردشده مطابقت ندارد.');
 
             return;
         }
@@ -61,7 +61,7 @@ new class extends Component {
             $user->switchTeam($fallbackTeam);
         }
 
-        Flux::toast(variant: 'success', text: __('Team deleted.'));
+        Flux::toast(variant: 'success', text: 'تیم حذف شد.');
 
         $this->redirectRoute('teams.index', navigate: true);
     }
@@ -79,9 +79,9 @@ new class extends Component {
 <flux:modal name="delete-team" :show="$errors->isNotEmpty()" focusable class="max-w-lg">
     <form wire:submit="deleteTeam" class="space-y-6">
         <div>
-            <flux:heading size="lg">{{ __('Are you sure?') }}</flux:heading>
+            <flux:heading size="lg">مطمئنی؟</flux:heading>
             <flux:subheading>
-                {{ __('This action cannot be undone. This will permanently delete the team ":name".', ['name' => $team->name]) }}
+                این کار قابل بازگشت نیست. تیم «{{ $team->name }}» برای همیشه حذف می‌شود.
             </flux:subheading>
         </div>
 
@@ -91,10 +91,10 @@ new class extends Component {
 
         <div class="flex justify-end space-x-2 rtl:space-x-reverse">
             <flux:modal.close>
-                <flux:button variant="filled">{{ __('Cancel') }}</flux:button>
+                <flux:button variant="filled">انصراف</flux:button>
             </flux:modal.close>
             <flux:button variant="danger" type="submit" data-test="delete-team-confirm">
-                {{ __('Delete team') }}
+                حذف تیم
             </flux:button>
         </div>
     </form>

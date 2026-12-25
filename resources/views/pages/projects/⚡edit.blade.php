@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Project;
+use App\Support\TeamContext;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Validate;
@@ -19,7 +20,7 @@ new #[Layout('layouts.app')] #[Title('ویرایش پروژه')] class extends C
 
     public function mount(Project $project): void
     {
-        $this->team = auth()->user()->currentTeam;
+        $this->team = TeamContext::resolve($project ?? null);
         abort_if(! $this->team, 403);
         abort_if($project->team_id !== $this->team->id, 404);
 
@@ -47,7 +48,7 @@ new #[Layout('layouts.app')] #[Title('ویرایش پروژه')] class extends C
 };
 ?>
 
-<div class="p-4 md:p-6 max-w-2xl mx-auto">
+<div class="p-3 sm:p-4 md:p-6">
     <flux:card>
         <flux:heading size="lg">ویرایش پروژه</flux:heading>
 

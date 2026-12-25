@@ -1,78 +1,62 @@
-<x-layouts::auth :title="__('Register')">
+<x-layouts::auth :title="__('ثبت‌نام')">
     <div class="flex flex-col gap-6">
-        <x-auth-header :title="__('Create an account')" :description="__('Enter your details below to create your account')" />
+        <x-auth-header :title="__('ثبت‌نام با کد یکبارمصرف')" description="نام و شماره موبایل خود را وارد کنید تا کد تأیید ثبت شود." />
 
-        <!-- Session Status -->
         <x-auth-session-status class="text-center" :status="session('status')" />
 
         @if ($teamInvitation)
-            <x-team-invitation-alert :invitation="$teamInvitation" :action="__('Register')" />
+            <x-team-invitation-alert :invitation="$teamInvitation" :action="__('ثبت‌نام')" />
         @endif
 
-        <form method="POST" action="{{ route('register.store') }}" class="flex flex-col gap-6">
+        <form method="POST" action="{{ route('register.store', array_filter(['invitation' => $invitationCode ?? null])) }}" class="flex flex-col gap-6">
             @csrf
-            <!-- Name -->
+
             <flux:input
                 name="name"
-                :label="__('Name')"
+                label="نام و نام خانوادگی"
                 :value="old('name')"
                 type="text"
                 required
                 autofocus
                 autocomplete="name"
-                :placeholder="__('Full name')"
+                placeholder="نام کامل"
+                data-test="register-name"
             />
 
-            <!-- Email Address -->
             <flux:input
-                name="email"
-                :label="__('Email address')"
-                :value="old('email')"
-                type="email"
+                name="phone"
+                label="شماره موبایل"
+                :value="old('phone')"
+                type="tel"
                 required
-                autocomplete="email"
-                placeholder="email@example.com"
+                autocomplete="tel"
+                placeholder="09121234567"
+                dir="ltr"
+                data-test="register-phone"
             />
 
-            <!-- Password -->
-            <flux:input
-                name="password"
-                :label="__('Password')"
-                type="password"
-                required
-                autocomplete="new-password"
-                :placeholder="__('Password')"
-                passwordrules="{{ \Illuminate\Validation\Rules\Password::defaults()->toPasswordRulesString() }}"
-                viewable
-            />
-
-            <!-- Confirm Password -->
-            <flux:input
-                name="password_confirmation"
-                :label="__('Confirm password')"
-                type="password"
-                required
-                autocomplete="new-password"
-                :placeholder="__('Confirm password')"
-                passwordrules="{{ \Illuminate\Validation\Rules\Password::defaults()->toPasswordRulesString() }}"
-                viewable
-            />
+            @error('name')
+                <flux:text class="text-sm text-red-600">{{ $message }}</flux:text>
+            @enderror
+            @error('phone')
+                <flux:text class="text-sm text-red-600">{{ $message }}</flux:text>
+            @enderror
 
             <div class="flex items-center justify-end">
                 <flux:button type="submit" variant="primary" class="w-full" data-test="register-user-button">
-                    {{ __('Create account') }}
+                    دریافت کد ثبت‌نام
                 </flux:button>
             </div>
         </form>
 
         <div class="space-x-1 rtl:space-x-reverse text-center text-sm text-zinc-600 dark:text-zinc-400">
-            <span>{{ __('Already have an account?') }}</span>
+            <span>قبلاً ثبت‌نام کرده‌اید؟</span>
             <flux:link
-                :href="$teamInvitation ? route('login', ['invitation' => $teamInvitation['code']]) : route('login')"
+                :href="route('login', array_filter(['invitation' => $invitationCode ?? null]))"
                 data-test="team-invitation-login-link"
                 wire:navigate
             >
-                {{ __('Log in') }}
+                وارد شوید
             </flux:link>
         </div>
     </div>

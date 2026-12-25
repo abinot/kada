@@ -3,16 +3,16 @@
         <div>
             <flux:heading size="lg">انتخاب ستون‌های نمایش</flux:heading>
             <flux:subheading>
-                {{ count($availableKeys) }} کلید در این پروژه موجود است. {{ count($selectedColumns) }} ستون انتخاب شده.
+                {{ count($availableColumns) }} ستون از {{ count($availableKeys) }} کلید یکتا در این پروژه. {{ count($this->selectedColumnDefinitions) }} ستون انتخاب شده.
             </flux:subheading>
         </div>
 
-        <div class="flex gap-2">
+        <div class="flex flex-wrap gap-2">
             <flux:input
                 wire:model.live.debounce.300ms="columnSearch"
-                placeholder="جستجوی کلید..."
+                placeholder="جستجوی کلید یا شناسه..."
                 icon="magnifying-glass"
-                class="flex-1"
+                class="min-w-44 flex-1"
             />
             <flux:button size="sm" wire:click="selectTopColumns(10)" variant="outline">
                 ۱۰ پرتکرار
@@ -25,24 +25,25 @@
             </flux:button>
         </div>
 
-        @php
-            $freq = $project->keyFrequency(500);
-        @endphp
-
-        <div class="max-h-96 overflow-y-auto border border-zinc-200 dark:border-zinc-700 rounded-md p-2 space-y-1">
-            @forelse ($this->filteredAvailableKeys as $key)
-                <label class="flex items-center gap-2 p-2 rounded hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer">
+        <div class="max-h-96 space-y-1 overflow-y-auto rounded-md border border-zinc-200 p-2 dark:border-zinc-700">
+            @forelse ($this->filteredAvailableColumns as $column)
+                @php $selected = in_array($column['id'], $selectedColumns); @endphp
+                <label class="flex cursor-pointer items-center gap-2 rounded p-2 hover:bg-zinc-50 dark:hover:bg-zinc-800" wire:key="picker-{{ $column['id'] }}">
                     <input
                         type="checkbox"
-                        wire:click="toggleColumn('{{ $key }}')"
-                        @checked(in_array($key, $selectedColumns))
+                        wire:click="toggleColumn('{{ $column['id'] }}')"
+                        @checked($selected)
                         class="rounded border-zinc-300 dark:border-zinc-600"
+                        aria-label="نمایش ستون {{ $column['key'] }} ({{ $column['short'] }})"
                     />
-                    <code class="text-xs flex-1">{{ $key }}</code>
-                    <span class="text-xs text-neutral-400">{{ $freq[$key] ?? 0 }} بار</span>
+                    <span class="flex min-w-0 flex-1 flex-col">
+                        <code class="truncate text-xs">{{ $column['key'] }}</code>
+                        <span dir="ltr" class="font-mono text-[10px] text-neutral-400">{{ $column['short'] }}</span>
+                    </span>
+                    <span class="shrink-0 text-xs text-neutral-400">{{ $column['count'] }} بار</span>
                 </label>
             @empty
-                <flux:text class="text-center py-4 text-neutral-500">کلیدی یافت نشد.</flux:text>
+                <flux:text class="py-4 text-center text-neutral-500">ستونی یافت نشد.</flux:text>
             @endforelse
         </div>
 

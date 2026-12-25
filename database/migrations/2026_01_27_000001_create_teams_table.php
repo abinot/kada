@@ -34,7 +34,7 @@ return new class extends Migration
             $table->id();
             $table->string('code', 64)->unique();
             $table->foreignId('team_id')->constrained()->cascadeOnDelete();
-            $table->string('email');
+            $table->string('phone');
             $table->string('role');
             $table->foreignId('invited_by')->constrained('users')->cascadeOnDelete();
             $table->timestamp('expires_at')->nullable();

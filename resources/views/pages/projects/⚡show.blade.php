@@ -3,6 +3,7 @@
 use App\Models\Project;
 use Flux\Flux;
 use Livewire\Attributes\Computed;
+use App\Support\TeamContext;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Component;
@@ -16,19 +17,19 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
 
     public function mount(Project $project): void
     {
-        $this->team = auth()->user()->currentTeam;
+        $this->team = TeamContext::resolve($project ?? null);
         abort_if(! $this->team, 403);
         abort_if($project->team_id !== $this->team->id, 404);
 
         $this->project = $project;
+    }
 
-
-            $this->redirectRoute('projects.records.index', [
-            'current_team' => $this->team->uuid,
-            'project'      => $project,
-        ]);
-
-
+    #[Computed]
+    public function trashedCount(): int
+    {
+        return \App\Models\Record::onlyTrashed()
+            ->whereHas('projects', fn ($q) => $q->where('projects.id', $this->project->id))
+            ->count();
     }
 
     public function updatingSearch(): void
@@ -65,27 +66,32 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
     {
         $record = $this->project->records()->whereKey($recordId)->firstOrFail();
 
-        $this->project->records()->detach($record->id);
-
-        if ($record->projects()->count() === 0) {
-            $record->forceDelete();
-        }
+        $record->delete();
 
         unset($this->records);
-        Flux::toast(variant: 'success', text: 'رکورد حذف شد.');
+        Flux::toast(variant: 'success', text: 'رکورد به سطل آشغال رفت.');
+    }
+
+    public function deleteProject(): void
+    {
+        $this->project->delete();
+
+        $this->redirectRoute('khoneh', [
+            'current_team' => $this->team->uuid,
+        ], navigate: true);
     }
 };
 ?>
 
-<div class="p-4 md:p-6 space-y-6">
+<div class="p-3 sm:p-4 md:p-6 space-y-4 md:space-y-6">
     {{-- هدر پروژه --}}
-    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
+    <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+        <div class="min-w-0">
             <flux:heading size="xl">{{ $project->name }}</flux:heading>
             <flux:subheading>{{ $project->description ?: 'بدون توضیح' }}</flux:subheading>
         </div>
 
-        <div class="flex gap-2">
+        <div class="flex gap-2 flex-wrap">
             <flux:button
                 :href="route('projects.edit', ['current_team' => $team, 'project' => $project])"
                 variant="outline"
@@ -96,6 +102,12 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
                 ویرایش
             </flux:button>
 
+            <flux:modal.trigger name="delete-project-modal">
+                <flux:button variant="outline" icon="trash" size="xs" class="text-red-600">
+                    آرشیو پروژه
+                </flux:button>
+            </flux:modal.trigger>
+
             <flux:button
                 :href="route('projects.records.create', ['current_team' => $team, 'project' => $project])"
                 variant="outline"
@@ -105,14 +117,56 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
             >
                 رکورد جدید
             </flux:button>
+
+            @if (\Illuminate\Support\Facades\Route::has('framework.records.create'))
+                <flux:button
+                    :href="route('framework.records.create', ['current_team' => $team, 'project' => $project])"
+                    variant="outline"
+                    icon="rectangle-stack"
+                    size="xs"
+                    wire:navigate
+                >
+                    ثبت با چهارچوب
+                </flux:button>
+            @endif
+
+            @if (\Illuminate\Support\Facades\Route::has('framework.templates'))
+                <flux:button
+                    :href="route('framework.templates', ['current_team' => $team])"
+                    variant="outline"
+                    icon="adjustments-horizontal"
+                    size="xs"
+                    wire:navigate
+                >
+                    چهارچوب‌ها
+                </flux:button>
+            @endif
         </div>
     </div>
 
+    <flux:modal name="delete-project-modal" class="max-w-sm">
+        <div class="space-y-4">
+            <flux:heading size="lg">آرشیو پروژه</flux:heading>
+            <flux:text>پروژه «{{ $project->name }}» آرشیو شود؟ رکوردها حذف نمی‌شوند.</flux:text>
+            <div class="flex justify-end gap-2">
+                <flux:modal.close>
+                    <flux:button variant="filled">انصراف</flux:button>
+                </flux:modal.close>
+                <flux:button variant="danger" wire:click="deleteProject">بله، آرشیو کن</flux:button>
+            </div>
+        </div>
+    </flux:modal>
+
     {{-- آمار کوچک --}}
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+    <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 md:gap-4">
         <flux:card>
             <flux:text class="text-sm text-neutral-500">کل رکوردها</flux:text>
             <flux:heading size="lg" class="mt-1">{{ $project->records()->count() }}</flux:heading>
+        </flux:card>
+
+        <flux:card>
+            <flux:text class="text-sm text-neutral-500">در سطل آشغال</flux:text>
+            <flux:heading size="lg" class="mt-1">{{ $this->trashedCount }}</flux:heading>
         </flux:card>
 
         <flux:card>
@@ -136,24 +190,22 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
         <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
             <flux:heading size="lg">رکوردها</flux:heading>
 
-            <div class="flex gap-2">
+            <div class="flex flex-col gap-2 sm:flex-row">
                 <flux:input
                     wire:model.live.debounce.400ms="search"
                     placeholder="جستجو..."
                     icon="magnifying-glass"
-                    
-                    class="w-64"
+                    aria-label="جستجو در رکوردهای پروژه"
+                    class="w-full sm:w-64"
                 />
 
                 <flux:button
                     :href="route('projects.records.index', ['current_team' => $team, 'project' => $project])"
                     variant="primary"
-                    color="sky"
                     icon="arrow-left"
-                    
                     wire:navigate
                 >
-                   باز کردن همه  رکورد ها ({{ $project->records()->count() }})
+                    باز کردن همه رکوردها ({{ $project->records()->count() }})
                 </flux:button>
             </div>
         </div>
@@ -172,6 +224,7 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
                 </div>
             </div>
         @else
+            <div class="overflow-x-auto" dir="rtl">
             <flux:table>
                 <flux:table.columns>
                     <flux:table.column>عنوان</flux:table.column>
@@ -280,6 +333,7 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
                     @endforeach
                 </flux:table.rows>
             </flux:table>
+            </div>
         @endif
                
     </flux:card>

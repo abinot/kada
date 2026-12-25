@@ -1,0 +1,10 @@
+{
+    "id": "plugins",
+    "name": "مدیریت افزونه‌ها",
+    "type": "module",
+    "version": "1.0.0",
+    "scopes": ["global", "team"],
+    "permissions": [],
+    "provider": "Modules\\Plugins\\Main",
+    "description": "نمایش و مدیریت افزونه‌های نصب‌شده"
+}

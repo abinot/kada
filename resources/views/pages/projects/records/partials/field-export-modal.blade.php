@@ -27,7 +27,7 @@
                 wire:click="exportSelected('json')"
                 class="w-full flex items-center gap-3 p-3 rounded-md border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-start"
             >
-                <flux:icon name="code-bracket" class="size-5 text-blue-600" />
+                <flux:icon name="code-bracket" class="size-5 text-zinc-600" />
                 <div class="flex-1">
                     <div class="font-medium">JSON</div>
                     <div class="text-xs text-neutral-500">فقط ستون‌های انتخاب‌شده</div>
@@ -40,7 +40,7 @@
                 wire:click="exportSelected('ndjson')"
                 class="w-full flex items-center gap-3 p-3 rounded-md border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-start"
             >
-                <flux:icon name="queue-list" class="size-5 text-emerald-600" />
+                <flux:icon name="queue-list" class="size-5 text-zinc-600 dark:text-zinc-400" />
                 <div class="flex-1">
                     <div class="font-medium">NDJSON</div>
                     <div class="text-xs text-neutral-500">هر خط یک رکورد</div>
@@ -53,7 +53,7 @@
                 wire:click="exportSelected('sqlite')"
                 class="w-full flex items-center gap-3 p-3 rounded-md border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-start"
             >
-                <flux:icon name="circle-stack" class="size-5 text-violet-600" />
+                <flux:icon name="circle-stack" class="size-5 text-zinc-600 dark:text-zinc-400" />
                 <div class="flex-1">
                     <div class="font-medium">SQLite</div>
                     <div class="text-xs text-neutral-500">دیتابیس مستقل</div>
@@ -66,7 +66,7 @@
                 wire:click="exportSelected('csv')"
                 class="w-full flex items-center gap-3 p-3 rounded-md border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-start"
             >
-                <flux:icon name="table-cells" class="size-5 text-teal-600" />
+                <flux:icon name="table-cells" class="size-5 text-zinc-600 dark:text-zinc-400" />
                 <div class="flex-1">
                     <div class="font-medium">CSV</div>
                     <div class="text-xs text-neutral-500">
@@ -78,6 +78,49 @@
                     </div>
                 </div>
             </button>
+
+            {{-- XLSX --}}
+            <button
+                type="button"
+                wire:click="exportSelected('xlsx')"
+                class="w-full flex items-center gap-3 p-3 rounded-md border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-start"
+            >
+                <flux:icon name="table-cells" class="size-5 text-zinc-600 dark:text-zinc-400" />
+                <div class="flex-1">
+                    <div class="font-medium">Excel (XLSX)</div>
+                    <div class="text-xs text-neutral-500">فقط ستون‌های انتخاب‌شده</div>
+                </div>
+            </button>
+
+            {{-- ZIP --}}
+            <button
+                type="button"
+                wire:click="exportSelected('zip')"
+                class="w-full flex items-center gap-3 p-3 rounded-md border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-start"
+            >
+                <flux:icon name="arrow-down-tray" class="size-5 text-zinc-600 dark:text-zinc-400" />
+                <div class="flex-1">
+                    <div class="font-medium">ZIP چندفرمتی</div>
+                    <div class="text-xs text-neutral-500">JSON + NDJSON + CSV + Excel</div>
+                </div>
+            </button>
+        </div>
+
+        <div class="pt-3 border-t border-zinc-200 dark:border-zinc-700 space-y-3">
+            <div>
+                <flux:heading size="sm">بسته ZIP سفارشی</flux:heading>
+                <flux:text class="text-xs text-neutral-500 mt-1">فرمت‌های دلخواه را انتخاب کن و همه را یک‌جا دریافت کن.</flux:text>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+                <flux:checkbox wire:model.live="exportFormats" value="json" label="JSON" />
+                <flux:checkbox wire:model.live="exportFormats" value="ndjson" label="NDJSON" />
+                <flux:checkbox wire:model.live="exportFormats" value="sqlite" label="SQLite" />
+                <flux:checkbox wire:model.live="exportFormats" value="csv" label="CSV" />
+                <flux:checkbox wire:model.live="exportFormats" value="xlsx" label="Excel (XLSX)" />
+            </div>
+            <flux:button type="button" variant="primary" icon="arrow-down-tray" wire:click="exportSelectedBundle">
+                دریافت بسته ZIP
+            </flux:button>
         </div>
 
         <div class="pt-3 border-t border-zinc-200 dark:border-zinc-700">
@@ -85,7 +128,7 @@
             <flux:text class="text-xs text-neutral-500 mb-3">
                 همه‌ی پروژه‌ها و رکوردهای تیم {{ $team->name }} در یک فایل.
             </flux:text>
-            <div class="grid grid-cols-3 gap-2">
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 <flux:button size="sm" variant="outline" wire:click="exportWorkspace('json')">
                     JSON
                 </flux:button>
@@ -94,6 +137,12 @@
                 </flux:button>
                 <flux:button size="sm" variant="outline" wire:click="exportWorkspace('sqlite')">
                     SQLite
+                </flux:button>
+                <flux:button size="sm" variant="outline" wire:click="exportWorkspace('xlsx')">
+                    Excel
+                </flux:button>
+                <flux:button size="sm" variant="outline" wire:click="exportWorkspace('zip')">
+                    ZIP
                 </flux:button>
             </div>
             <flux:text class="text-[11px] text-neutral-400 mt-2">

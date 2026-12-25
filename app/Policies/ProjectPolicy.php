@@ -1,30 +1,25 @@
 <?php
 
-namespace Database\Factories;
+namespace App\Policies;
 
-use App\Models\Team;
-use Illuminate\Database\Eloquent\Factories\Factory;
+use App\Models\Project;
+use App\Models\User;
 
-/**
- * @extends \Illuminate\Database\Eloquent\Factories\Factory<\App\Models\Project>
- */
-class ProjectFactory extends Factory
+class ProjectPolicy
 {
-    public function definition(): array
+    public function view(User $user, Project $project): bool
     {
-        $name = fake()->randomElement([
-            'فهرست نیازمندان',
-            'فهرست خیرین',
-            'فهرست کار',
-            'گزارش ماهانه',
-        ]).' '.fake()->numberBetween(1, 999);
+        return $project->team_id === $user->current_team_id
+            || ($project->team && $user->belongsToTeam($project->team));
+    }
 
-        return [
-            'team_id' => Team::factory(),
-            'name' => $name,
-            'description' => fake()->optional()->paragraph(),
-            'settings' => null,
-            // uuid و id خودکار
-        ];
+    public function update(User $user, Project $project): bool
+    {
+        return $this->view($user, $project);
+    }
+
+    public function delete(User $user, Project $project): bool
+    {
+        return $this->view($user, $project);
     }
 }

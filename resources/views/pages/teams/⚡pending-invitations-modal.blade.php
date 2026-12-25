@@ -4,7 +4,7 @@ use App\Models\TeamInvitation;
 use Flux\Flux;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
+use App\Support\PhoneNumber;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Component;
@@ -15,7 +15,7 @@ new class extends Component {
     public function mount(): void
     {
         if (session()->pull('team-invitation-accepted')) {
-            Flux::toast(variant: 'success', text: __('Invitation accepted.'));
+            Flux::toast(variant: 'success', text: 'دعوت‌نامه پذیرفته شد.');
         }
     }
 
@@ -25,11 +25,11 @@ new class extends Component {
     #[Computed]
     public function pendingInvitations(): \Illuminate\Support\Collection
     {
-        $email = Str::lower(Auth::user()->email);
+        $phone = PhoneNumber::normalize(Auth::user()->phone);
 
         return TeamInvitation::query()
             ->with(['inviter', 'team'])
-            ->whereRaw('LOWER(email) = ?', [$email])
+            ->where('phone', $phone)
             ->whereNull('accepted_at')
             ->where(fn ($query) => $query
                 ->whereNull('expires_at')
@@ -73,7 +73,7 @@ new class extends Component {
 
         $invitation->delete();
 
-        Flux::toast(variant: 'success', text: __('Invitation declined.'));
+        Flux::toast(variant: 'success', text: 'دعوت رد شد.');
     }
 
     
@@ -85,25 +85,25 @@ new class extends Component {
 
         if (! $invitation) {
             throw ValidationException::withMessages([
-                'invitation' => [__('Invitation not found.')],
+                'invitation' => ['دعوت‌نامه پیدا نشد.'],
             ]);
         }
 
         if ($invitation->accepted_at !== null) {
             throw ValidationException::withMessages([
-                'invitation' => [__('This invitation has already been accepted.')],
+                'invitation' => ['این دعوت‌نامه قبلاً پذیرفته شده است.'],
             ]);
         }
 
         if ($invitation->isExpired()) {
             throw ValidationException::withMessages([
-                'invitation' => [__('This invitation has expired.')],
+                'invitation' => ['این دعوت‌نامه منقضی شده است.'],
             ]);
         }
 
-        if (Str::lower($invitation->email) !== Str::lower(Auth::user()->email)) {
+        if (PhoneNumber::normalize($invitation->phone) !== PhoneNumber::normalize(Auth::user()->phone)) {
             throw ValidationException::withMessages([
-                'invitation' => [__('This invitation was sent to a different email address.')],
+                'invitation' => ['این دعوت برای شماره موبایل دیگری ثبت شده است.'],
             ]);
         }
 
@@ -117,8 +117,8 @@ new class extends Component {
         <flux:modal name="pending-invitations" wire:model="showPendingInvitationsModal" focusable class="max-w-lg">
             <div data-test="pending-invitations-modal" class="space-y-6">
                 <div>
-                    <flux:heading size="lg">{{ __('Pending team invitations') }}</flux:heading>
-                    <flux:subheading>{{ __('Accept or decline the teams you have been invited to join.') }}</flux:subheading>
+                    <flux:heading size="lg">دعوت‌نامه‌های تیم</flux:heading>
+                    <flux:subheading>تیم‌هایی که به آن‌ها دعوت شده‌ای را بپذیر یا رد کن.</flux:subheading>
                 </div>
 
                 <div class="grid gap-4">
@@ -127,7 +127,7 @@ new class extends Component {
                             <div class="space-y-1">
                                 <p class="font-medium">{{ $invitation['team_name'] }}</p>
                                 <flux:text class="text-sm text-zinc-500 dark:text-zinc-400">
-                                    {{ __(':inviter invited you to join this team.', ['inviter' => $invitation['inviter_name']]) }}
+                                    {{ $invitation['inviter_name'] }} تو را به تیم «{{ $invitation['team_name'] }}» دعوت کرده است.
                                 </flux:text>
                             </div>
 
@@ -138,7 +138,7 @@ new class extends Component {
                                     wire:loading.attr="disabled"
                                     data-test="pending-invitation-decline"
                                 >
-                                    {{ __('Decline') }}
+                                    رد دعوت
                                 </flux:button>
 
                                 <flux:button
@@ -147,7 +147,7 @@ new class extends Component {
                                     wire:loading.attr="disabled"
                                     data-test="pending-invitation-accept"
                                 >
-                                    {{ __('Accept') }}
+                                    پذیرفتن دعوت
                                 </flux:button>
                             </div>
                         </div>

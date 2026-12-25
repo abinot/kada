@@ -3,10 +3,12 @@
 use App\Models\ImportBatch;
 use App\Models\Project;
 use App\Models\Record;
+use App\Models\RecordValue;
 use App\Services\RecordExporter;
 use App\Services\RecordImporter;
 use Flux\Flux;
 use Livewire\Attributes\Computed;
+use App\Support\TeamContext;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
@@ -44,11 +46,21 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
     #[Url]
     public bool $showTrash = false;
 
+    // ---- صفحه‌بندی ----
+    #[Url]
+    public string $paginationMode = 'pages';
+
+    #[Url]
+    public int $perPage = 25;
+
+    public int $infiniteLimit = 25;
+
     // ---- ستون‌ها ----
     #[Url(as: 'cols')]
     public array $selectedColumns = [];
 
     public array $availableKeys = [];
+    public array $availableColumns = [];
     public string $columnSearch = '';
 
     // ---- انتخاب رکورد ----
@@ -57,6 +69,9 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
 
     // ---- انتخاب ستون برای export ----
     public array $selectedExportColumns = [];
+
+    /** @var array<int, string> */
+    public array $exportFormats = ['json', 'csv', 'xlsx'];
 
     // ---- فیلترها ----
     public array $filters = [];
@@ -72,39 +87,129 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
     public bool $showBulkEditModal = false;
     public array $bulkEditRows = [];
 
+    // ---- تایید حذف ----
+    public bool $showDeleteModal = false;
+    public ?int $pendingDeleteId = null;
+
     // ================= Lifecycle =================
 
     public function mount(Project $project): void
     {
-        $this->team = auth()->user()->currentTeam;
+        $this->team = TeamContext::resolve($project ?? null);
         abort_if(! $this->team, 403);
         abort_if($project->team_id !== $this->team->id, 404);
 
         $this->project = $project;
 
-        $this->availableKeys = array_keys($this->project->keyFrequency(500));
+        $this->refreshColumns();
+
+        $this->perPage = max(5, min(100, (int) $this->perPage));
+        $this->infiniteLimit = $this->perPage;
+        $this->paginationMode = in_array($this->paginationMode, ['pages', 'infinite'], true)
+            ? $this->paginationMode
+            : 'pages';
 
         if (empty($this->selectedColumns)) {
-            $this->selectedColumns = array_slice($this->availableKeys, 0, 10);
-        }
+            $this->selectedColumns = array_slice(array_keys($this->availableColumns), 0, 10);
+        } else {
+            // سازگاری با لینک‌های قدیمی: نام کلید به همه‌ی ستون‌های همان کلید نگاشت می‌شود
+            $normalized = [];
 
-        $this->selectedColumns = array_values(
-            array_intersect($this->selectedColumns, $this->availableKeys)
-        );
+            foreach ($this->selectedColumns as $column) {
+                $column = (string) $column;
+
+                if (isset($this->availableColumns[$column])) {
+                    $normalized[] = $column;
+                    continue;
+                }
+
+                foreach ($this->availableColumns as $id => $definition) {
+                    if ($definition['key'] === $column) {
+                        $normalized[] = $id;
+                    }
+                }
+            }
+
+            $this->selectedColumns = array_values(array_unique($normalized));
+        }
     }
 
-    public function updatingSearch(): void { $this->resetPage(); }
-    public function updatingSearchMode(): void { $this->resetPage(); }
-    public function updatingSortBy(): void { $this->resetPage(); }
-    public function updatingSortDir(): void { $this->resetPage(); }
-    public function updatingShowTrash(): void { $this->resetPage(); $this->clearSelection(); }
+    protected function refreshColumns(): void
+    {
+        $this->availableKeys = array_keys($this->project->keyFrequency(500));
+
+        $definitions = [];
+        foreach ($this->project->columnDefinitions(500) as $column) {
+            $definitions[$column['id']] = $column;
+        }
+
+        $this->availableColumns = $definitions;
+    }
+
+    protected function resetListing(): void
+    {
+        $this->resetPage();
+        $this->infiniteLimit = max(5, min(100, (int) $this->perPage));
+        unset($this->records);
+    }
+
+    public function updatingSearch(): void { $this->resetListing(); }
+    public function updatingSearchMode(): void { $this->resetListing(); }
+    public function updatingSortBy(): void { $this->resetListing(); }
+    public function updatingSortDir(): void { $this->resetListing(); }
+    public function updatingShowTrash(): void { $this->resetListing(); $this->clearSelection(); }
+    public function updatingFilters(): void { $this->resetListing(); }
+    public function updatingPaginationMode(): void { $this->resetListing(); }
+    public function updatingPerPage(): void { $this->resetListing(); }
+
+    public function sort(string $column): void
+    {
+        if ($this->sortBy === $column) {
+            $this->sortDir = $this->sortDir === 'asc' ? 'desc' : 'asc';
+        } else {
+            $this->sortBy = $column;
+            $this->sortDir = 'asc';
+        }
+
+        $this->resetListing();
+    }
+
+    public function loadMore(): void
+    {
+        if ($this->paginationMode !== 'infinite') {
+            return;
+        }
+
+        $this->infiniteLimit = max($this->infiniteLimit, (int) $this->perPage) + max(5, min(100, (int) $this->perPage));
+        unset($this->records);
+    }
+
+    #[Computed]
+    public function trashedCount(): int
+    {
+        return Record::onlyTrashed()
+            ->whereHas('projects', fn ($q) => $q->where('projects.id', $this->project->id))
+            ->count();
+    }
 
     // ================= Records =================
 
     #[Computed]
     public function records()
     {
-        return $this->buildQuery()->paginate(25);
+        $perPage = max(5, min(100, (int) $this->perPage));
+
+        $limit = $this->paginationMode === 'infinite'
+            ? max($perPage, (int) $this->infiniteLimit)
+            : $perPage;
+
+        return $this->buildQuery()->paginate($limit);
+    }
+
+    #[Computed]
+    public function hasMoreRecords(): bool
+    {
+        return $this->paginationMode === 'infinite' && $this->records->hasMorePages();
     }
 
     protected function buildQuery()
@@ -113,7 +218,7 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
             ->with(['values.children', 'values.descendants']);
 
         if ($this->showTrash) {
-            $query->onlyTrashed();
+            $query->withTrashed()->onlyTrashed();
         }
 
         if ($this->search !== '') {
@@ -225,34 +330,80 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
         }
 
         $key = $this->sortBy;
-        $column = $this->sortType === 'numeric' ? 'value_number' : 'value_string';
+        $occurrence = 0;
 
-        $query->leftJoin('record_values as sort_rv', function ($join) use ($key) {
-            $join->on('sort_rv.record_id', '=', 'records.id')
-                 ->where('sort_rv.key', $key)
-                 ->whereNull('sort_rv.parent_id');
-        })
-        ->orderBy('sort_rv.'.$column, $dir)
-        ->select('records.*');
+        if (preg_match('/^rv-(\d+)$/', (string) $this->sortBy, $matches) === 1) {
+            $column = $this->availableColumns[$this->sortBy] ?? null;
+
+            if (! $column) {
+                $value = RecordValue::query()->core()->whereKey((int) $matches[1])->first(['key']);
+                $key = (string) ($value?->key ?? 'created_at');
+                $occurrence = 0;
+
+                if ($key === 'created_at') {
+                    $query->orderBy('records.created_at', $dir);
+
+                    return;
+                }
+            } else {
+                $key = $column['key'];
+                $occurrence = (int) $column['occurrence'];
+            }
+        }
+
+        $valueExpr = $this->sortType === 'numeric'
+            ? 'CAST(COALESCE(sort_rv.value_number, sort_rv.value_string, sort_rv.value_text) AS DECIMAL(30,10))'
+            : 'COALESCE(sort_rv.value_string, sort_rv.value_text)';
+
+        $offset = max(0, $occurrence);
+        $offsetSql = $offset > 0 ? ' OFFSET '.$offset : '';
+
+        $query->orderByRaw(
+            "(SELECT {$valueExpr} FROM record_values AS sort_rv WHERE sort_rv.record_id = records.id AND sort_rv.key = ? AND sort_rv.parent_id IS NULL AND sort_rv.plugin_slug IS NULL ORDER BY sort_rv.sort_order ASC, sort_rv.id ASC LIMIT 1{$offsetSql}) {$dir}",
+            [$key]
+        );
+        $query->orderBy('records.id', $dir);
     }
 
     // ================= Columns =================
 
-    public function toggleColumn(string $key): void
+    public function toggleColumn(string $columnId): void
     {
-        if (in_array($key, $this->selectedColumns)) {
+        $ids = [];
+
+        if (isset($this->availableColumns[$columnId])) {
+            $ids = [$columnId];
+        } else {
+            // پشتیبانی از نام کلید قدیمی: همه‌ی ستون‌های آن کلید
+            foreach ($this->availableColumns as $id => $definition) {
+                if ($definition['key'] === $columnId) {
+                    $ids[] = $id;
+                }
+            }
+        }
+
+        if ($ids === []) {
+            return;
+        }
+
+        $allSelected = count(array_intersect($ids, $this->selectedColumns)) === count($ids);
+
+        if ($allSelected) {
             $this->selectedColumns = array_values(
-                array_diff($this->selectedColumns, [$key])
+                array_diff($this->selectedColumns, $ids)
             );
         } else {
-            $this->selectedColumns[] = $key;
+            $this->selectedColumns = array_values(array_unique(
+                array_merge($this->selectedColumns, $ids)
+            ));
         }
+
         unset($this->records);
     }
 
     public function selectTopColumns(int $n = 10): void
     {
-        $this->selectedColumns = array_slice($this->availableKeys, 0, $n);
+        $this->selectedColumns = array_slice(array_keys($this->availableColumns), 0, max(1, $n));
         unset($this->records);
     }
 
@@ -260,6 +411,21 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
     {
         $this->selectedColumns = [];
         unset($this->records);
+    }
+
+    #[Computed]
+    public function filteredAvailableColumns(): array
+    {
+        $search = mb_strtolower(trim($this->columnSearch));
+
+        if ($search === '') {
+            return $this->availableColumns;
+        }
+
+        return array_filter($this->availableColumns, function (array $column) use ($search): bool {
+            return str_contains(mb_strtolower($column['key']), $search)
+                || str_contains(mb_strtolower($column['short']), $search);
+        });
     }
 
     #[Computed]
@@ -273,6 +439,84 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
             $this->availableKeys,
             fn ($k) => str_contains(strtolower($k), $s)
         ));
+    }
+
+    /**
+     * ستون‌های انتخابی به ترتیب انتخاب، با هویت record_value.
+     *
+     * @return array<int, array{id: string, key: string, occurrence: int, record_value_id: int, short: string, count: int}>
+     */
+    #[Computed]
+    public function selectedColumnDefinitions(): array
+    {
+        $definitions = [];
+        $seen = [];
+
+        foreach ($this->selectedColumns as $column) {
+            $column = (string) $column;
+
+            if (isset($this->availableColumns[$column])) {
+                if (! isset($seen[$column])) {
+                    $definitions[] = $this->availableColumns[$column];
+                    $seen[$column] = true;
+                }
+
+                continue;
+            }
+
+            foreach ($this->availableColumns as $id => $definition) {
+                if ($definition['key'] === $column && ! isset($seen[$id])) {
+                    $definitions[] = $definition;
+                    $seen[$id] = true;
+                }
+            }
+        }
+
+        return $definitions;
+    }
+
+    /**
+     * @param  array<int, string>  $columns
+     * @return array<int, string>
+     */
+    protected function exporterColumns(array $columns): array
+    {
+        $keys = [];
+
+        foreach ($columns as $column) {
+            $column = (string) $column;
+
+            if (isset($this->availableColumns[$column])) {
+                $keys[] = $this->availableColumns[$column]['key'];
+                continue;
+            }
+
+            if (str_starts_with($column, 'rv-')) {
+                $value = RecordValue::query()->core()->whereKey((int) substr($column, 3))->first(['key']);
+
+                if ($value) {
+                    $keys[] = (string) $value->key;
+                }
+
+                continue;
+            }
+
+            $keys[] = $column;
+        }
+
+        return array_values(array_unique($keys));
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    protected function chosenExportColumns(): array
+    {
+        $columns = ! empty($this->selectedExportColumns)
+            ? $this->selectedExportColumns
+            : $this->selectedColumns;
+
+        return $this->exporterColumns($columns);
     }
 
     // ================= Selection =================
@@ -326,19 +570,63 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
 
     // ================= Bulk actions =================
 
+    public function openDeleteModal(?int $recordId = null): void
+    {
+        $this->pendingDeleteId = $recordId;
+        $this->showDeleteModal = true;
+    }
+
+    public function confirmDelete(): void
+    {
+        if ($this->pendingDeleteId !== null) {
+            $this->deleteRecord($this->pendingDeleteId);
+        } else {
+            $this->bulkDelete();
+        }
+
+        $this->showDeleteModal = false;
+        $this->pendingDeleteId = null;
+    }
+
+    public function deleteRecord(int $recordId): void
+    {
+        $record = $this->project->records()->whereKey($recordId)->first();
+        if (! $record) return;
+
+        $record->delete();
+
+        $this->selectedRecords = array_values(
+            array_diff($this->selectedRecords, [(string) $recordId])
+        );
+        unset($this->records);
+        Flux::toast(variant: 'success', text: 'رکورد به سطل آشغال رفت.');
+    }
+
+    public function restoreRecord(int $recordId): void
+    {
+        $record = Record::onlyTrashed()
+            ->whereKey($recordId)
+            ->whereHas('projects', fn ($q) => $q->where('projects.id', $this->project->id))
+            ->first();
+        if (! $record) return;
+
+        $record->restore();
+        unset($this->records);
+        Flux::toast(variant: 'success', text: 'رکورد بازیابی شد.');
+    }
+
     public function bulkDelete(): void
     {
         if (empty($this->selectedRecords)) return;
 
-        $count = count($this->selectedRecords);
+        $records = $this->project->records()
+            ->whereIn('records.id', $this->selectedRecords)
+            ->get();
 
-        foreach ($this->selectedRecords as $id) {
-            $record = $this->project->records()->whereKey($id)->first();
-            if (! $record) continue;
-            $this->project->records()->detach($record->id);
-            if ($record->projects()->count() === 0) {
-                $record->delete();
-            }
+        $count = 0;
+        foreach ($records as $record) {
+            $record->delete();
+            $count++;
         }
 
         $this->clearSelection();
@@ -349,9 +637,17 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
     public function bulkRestore(): void
     {
         if (empty($this->selectedRecords)) return;
-        $count = count($this->selectedRecords);
 
-        Record::onlyTrashed()->whereIn('id', $this->selectedRecords)->restore();
+        $records = Record::onlyTrashed()
+            ->whereIn('records.id', $this->selectedRecords)
+            ->whereHas('projects', fn ($q) => $q->where('projects.id', $this->project->id))
+            ->get();
+
+        $count = 0;
+        foreach ($records as $record) {
+            $record->restore();
+            $count++;
+        }
 
         $this->clearSelection();
         unset($this->records);
@@ -361,9 +657,17 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
     public function bulkForceDelete(): void
     {
         if (empty($this->selectedRecords)) return;
-        $count = count($this->selectedRecords);
 
-        Record::onlyTrashed()->whereIn('id', $this->selectedRecords)->forceDelete();
+        $records = Record::onlyTrashed()
+            ->whereIn('records.id', $this->selectedRecords)
+            ->whereHas('projects', fn ($q) => $q->where('projects.id', $this->project->id))
+            ->get();
+
+        $count = 0;
+        foreach ($records as $record) {
+            $record->forceDelete();
+            $count++;
+        }
 
         $this->clearSelection();
         unset($this->records);
@@ -394,17 +698,33 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
             $record = $this->project->records()->whereKey($id)->first();
             if (! $record) continue;
 
-            foreach ($this->bulkEditRows as $row) {
-                if ($row['key'] === '' || $row['value'] === '') continue;
+            $before = $record->historySnapshot();
+            $changed = false;
 
-                $value = match ($row['type']) {
-                    'integer' => (int) $row['value'],
-                    'decimal' => (float) $row['value'],
-                    'boolean' => (bool) $row['value'],
-                    default => $row['value'],
+            foreach ($this->bulkEditRows as $row) {
+                $key = trim((string) ($row['key'] ?? ''));
+                if ($key === '') continue;
+
+                $rawValue = $row['value'] ?? null;
+                if ($rawValue === '' || $rawValue === null) {
+                    $record->setValue($key, null);
+                    $changed = true;
+                    continue;
+                }
+
+                $value = match ($row['type'] ?? 'string') {
+                    'integer' => (int) $rawValue,
+                    'decimal' => (float) $rawValue,
+                    'boolean' => filter_var($rawValue, FILTER_VALIDATE_BOOLEAN),
+                    default => $rawValue,
                 };
 
-                $record->setValue($row['key'], $value);
+                $record->setValue($key, $value);
+                $changed = true;
+            }
+
+            if ($changed) {
+                $record->logChanges($before, 'bulk_updated');
             }
         }
 
@@ -432,20 +752,20 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
         $this->newFilterValue = '';
         $this->newFilterOperator = 'contains';
 
-        $this->resetPage();
+        $this->resetListing();
     }
 
     public function removeFilter(int $i): void
     {
         unset($this->filters[$i]);
         $this->filters = array_values($this->filters);
-        $this->resetPage();
+        $this->resetListing();
     }
 
     public function clearFilters(): void
     {
         $this->filters = [];
-        $this->resetPage();
+        $this->resetListing();
     }
 
     // ================= Tree view =================
@@ -465,9 +785,7 @@ new #[Layout('layouts.app')] #[Title('رکوردها')] class extends Component
 
 public function exportProject(string $format = 'json')
 {
-    $columns = ! empty($this->selectedExportColumns)
-        ? $this->selectedExportColumns
-        : $this->selectedColumns;
+    $columns = $this->chosenExportColumns();
 
     return app(RecordExporter::class)->exportProject(
         $this->project,
@@ -487,9 +805,7 @@ public function exportSelected(string $format = 'json')
         return null;
     }
 
-    $columns = ! empty($this->selectedExportColumns)
-        ? $this->selectedExportColumns
-        : $this->selectedColumns;
+    $columns = $this->chosenExportColumns();
 
     if (! empty($this->selectedRecords)) {
         $records = $this->project->records()
@@ -509,6 +825,66 @@ public function exportSelected(string $format = 'json')
         $this->project,
         $columns,
         $format,
+    );
+}
+
+public function exportProjectBundle()
+{
+    $formats = array_values(array_filter(
+        $this->exportFormats,
+        fn ($format) => is_string($format) && in_array($format, ['json', 'ndjson', 'sqlite', 'csv', 'xlsx'], true),
+    ));
+
+    if ($formats === []) {
+        Flux::toast(variant: 'danger', text: 'حداقل یک فرمت برای خروجی انتخاب کن.');
+        return null;
+    }
+
+    $columns = $this->chosenExportColumns();
+
+    $records = $this->project->records()->with('values')->get();
+
+    return app(RecordExporter::class)->exportBundle(
+        $records,
+        $columns,
+        $formats,
+        'project-'.$this->project->uuid,
+    );
+}
+
+public function exportSelectedBundle()
+{
+    $formats = array_values(array_filter(
+        $this->exportFormats,
+        fn ($format) => is_string($format) && in_array($format, ['json', 'ndjson', 'sqlite', 'csv', 'xlsx'], true),
+    ));
+
+    if ($formats === []) {
+        Flux::toast(variant: 'danger', text: 'حداقل یک فرمت برای خروجی انتخاب کن.');
+        return null;
+    }
+
+    $columns = $this->chosenExportColumns();
+
+    if (! empty($this->selectedRecords)) {
+        $records = $this->project->records()
+            ->whereIn('records.id', $this->selectedRecords)
+            ->with('values')
+            ->get();
+
+        return app(RecordExporter::class)->exportBundle(
+            $records,
+            $columns,
+            $formats,
+            'selected-'.$this->project->uuid,
+        );
+    }
+
+    return app(RecordExporter::class)->exportBundle(
+        $this->project->records()->with('values')->get(),
+        $columns,
+        $formats,
+        'project-'.$this->project->uuid,
     );
 }
 
@@ -556,15 +932,20 @@ public function revertBatch(int $batchId): void
 };
 ?>
 
-<div class="p-4 md:p-6 space-y-4">
+<div class="p-3 sm:p-4 md:p-6 space-y-3 md:space-y-4">
     {{-- ============ HEADER ============ --}}
 
 
       {{-- ============ PROJECT STATS ============ --}}
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+    <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 md:gap-4">
         <flux:card>
             <flux:text class="text-sm text-neutral-500">کل رکوردها</flux:text>
             <flux:heading size="lg" class="mt-1">{{ $project->records()->count() }}</flux:heading>
+        </flux:card>
+
+        <flux:card>
+            <flux:text class="text-sm text-neutral-500">در سطل آشغال</flux:text>
+            <flux:heading size="lg" class="mt-1">{{ $this->trashedCount }}</flux:heading>
         </flux:card>
 
         <flux:card>
@@ -623,12 +1004,14 @@ public function revertBatch(int $batchId): void
                 <button
                     type="button"
                     wire:click="$set('viewMode', 'table')"
-                    class="px-3 py-1.5 text-sm rounded-l-md {{ $viewMode === 'table' ? 'bg-zinc-200 dark:bg-zinc-500 font-medium' : '' }}"
+                    aria-pressed="{{ $viewMode === 'table' ? 'true' : 'false' }}"
+                    class="px-3 py-2 sm:py-1.5 text-sm rounded-s-md {{ $viewMode === 'table' ? 'bg-zinc-200 dark:bg-zinc-600 font-medium' : '' }}"
                 >جدول</button>
                 <button
                     type="button"
                     wire:click="$set('viewMode', 'tree')"
-                    class="px-3 py-1.5 text-sm rounded-r-md border-l border-zinc-200 dark:border-zinc-700 {{ $viewMode === 'tree' ? 'bg-zinc-200 dark:bg-zinc-500 font-medium' : '' }}"
+                    aria-pressed="{{ $viewMode === 'tree' ? 'true' : 'false' }}"
+                    class="px-3 py-2 sm:py-1.5 text-sm rounded-e-md border-s border-zinc-200 dark:border-zinc-700 {{ $viewMode === 'tree' ? 'bg-zinc-200 dark:bg-zinc-600 font-medium' : '' }}"
                 >درخت</button>
             </div>
 
@@ -638,7 +1021,8 @@ public function revertBatch(int $batchId): void
             <button
                 type="button"
                 wire:click="$toggle('showTrash')"
-                class="flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-md border {{ $showTrash ? 'bg-red-50 dark:bg-red-900/20 border-red-300 dark:border-red-700 text-red-700 dark:text-red-300' : 'border-zinc-200 dark:border-zinc-700' }}"
+                aria-pressed="{{ $showTrash ? 'true' : 'false' }}"
+                class="flex items-center gap-1.5 px-3 py-2 sm:py-1.5 text-sm rounded-md border {{ $showTrash ? 'bg-red-50 dark:bg-red-900/20 border-red-300 dark:border-red-700 text-red-700 dark:text-red-300' : 'border-zinc-200 dark:border-zinc-700' }}"
             >
                 <flux:icon name="trash" class="size-4" />
                 سطل آشغال
@@ -646,9 +1030,25 @@ public function revertBatch(int $batchId): void
 
             <flux:separator vertical class="h-6" />
 
+            {{-- Pagination mode --}}
+            <div class="flex rounded-md border border-zinc-200 dark:border-zinc-700">
+                <button
+                    type="button"
+                    wire:click="$set('paginationMode', 'pages')"
+                    aria-pressed="{{ $paginationMode === 'pages' ? 'true' : 'false' }}"
+                    class="px-3 py-2 sm:py-1.5 text-sm rounded-s-md {{ $paginationMode === 'pages' ? 'bg-zinc-200 dark:bg-zinc-600 font-medium' : '' }}"
+                >صفحه‌بندی</button>
+                <button
+                    type="button"
+                    wire:click="$set('paginationMode', 'infinite')"
+                    aria-pressed="{{ $paginationMode === 'infinite' ? 'true' : 'false' }}"
+                    class="px-3 py-2 sm:py-1.5 text-sm rounded-e-md border-s border-zinc-200 dark:border-zinc-700 {{ $paginationMode === 'infinite' ? 'bg-zinc-200 dark:bg-zinc-600 font-medium' : '' }}"
+                >اسکرول بی‌نهایت</button>
+            </div>
+
             {{-- Column picker --}}
             <flux:modal.trigger name="column-picker">
-                <button type="button" class="flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-md border border-zinc-200 dark:border-zinc-700">
+                <button type="button" class="flex items-center gap-1.5 px-3 py-2 sm:py-1.5 text-sm rounded-md border border-zinc-200 dark:border-zinc-700">
                     <flux:icon name="view-columns" class="size-4" />
                     ستون‌ها ({{ count($selectedColumns) }})
                 </button>
@@ -658,12 +1058,13 @@ public function revertBatch(int $batchId): void
             <button
                 type="button"
                 wire:click="$toggle('showFilterPanel')"
-                class="flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-md border {{ !empty($filters) ? 'bg-blue-50 dark:bg-blue-900/20 border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300' : 'border-zinc-200 dark:border-zinc-700' }}"
+                aria-expanded="{{ $showFilterPanel ? 'true' : 'false' }}"
+                class="flex items-center gap-1.5 px-3 py-2 sm:py-1.5 text-sm rounded-md border {{ !empty($filters) ? 'bg-zinc-100 dark:bg-zinc-800 border-zinc-300 dark:border-zinc-600 text-zinc-700 dark:text-zinc-200' : 'border-zinc-200 dark:border-zinc-700' }}"
             >
                 <flux:icon name="funnel" class="size-4" />
                 فیلترها
                 @if (!empty($filters))
-                    <span class="rounded-full bg-blue-600 text-white text-xs px-1.5">{{ count($filters) }}</span>
+                    <span class="rounded-full bg-zinc-600 text-white text-xs px-1.5">{{ count($filters) }}</span>
                 @endif
             </button>
 
@@ -677,12 +1078,12 @@ public function revertBatch(int $batchId): void
                 icon="cloud-arrow-up"
                 wire:navigate
             >
-                Import
+                ورود داده
             </flux:button>
 
             {{-- Export --}}
             <flux:modal.trigger name="export-modal">
-                <button type="button" class="flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-md border border-zinc-200 dark:border-zinc-700">
+                <button type="button" class="flex items-center gap-1.5 px-3 py-2 sm:py-1.5 text-sm rounded-md border border-zinc-200 dark:border-zinc-700">
                     <flux:icon name="arrow-down-tray" class="size-4" />
                     خروجی
                 </button>
@@ -692,18 +1093,19 @@ public function revertBatch(int $batchId): void
 
     {{-- ============ SEARCH ============ --}}
     <flux:card class="p-3">
-        <div class="flex gap-2 items-center">
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
             <flux:input
                 wire:model.live.debounce.400ms="search"
                 placeholder="{{ $searchMode === 'advanced' ? 'مثال: name:علی phone:0912' : 'جستجو در رکوردها...' }}"
                 icon="magnifying-glass"
                 class="flex-1"
+                aria-label="جستجو در رکوردها"
             />
 
             <button
                 type="button"
                 wire:click="$set('searchMode', '{{ $searchMode === 'simple' ? 'advanced' : 'simple' }}')"
-                class="px-3 py-1.5 text-sm rounded-md border {{ $searchMode === 'advanced' ? 'bg-violet-100 dark:bg-violet-900/30 border-violet-300 dark:border-violet-700 text-violet-700 dark:text-violet-300' : 'border-zinc-200 dark:border-zinc-700' }}"
+                class="px-3 py-2 sm:py-1.5 text-sm rounded-md border shrink-0 {{ $searchMode === 'advanced' ? 'bg-zinc-100 dark:bg-zinc-800 border-zinc-300 dark:border-zinc-600 text-zinc-800 dark:text-zinc-100 font-medium' : 'border-zinc-200 dark:border-zinc-700' }}"
             >
                 {{ $searchMode === 'advanced' ? 'جستجوی پیشرفته' : 'جستجوی ساده' }}
             </button>
@@ -722,7 +1124,7 @@ public function revertBatch(int $batchId): void
             <flux:heading size="sm">فیلترها</flux:heading>
 
             @foreach ($filters as $i => $filter)
-                <div class="flex gap-2 items-center p-2 bg-zinc-50 dark:bg-zinc-800 rounded-md" wire:key="filter-{{ $i }}">
+                <div class="flex flex-wrap gap-2 items-center p-2 bg-zinc-50 dark:bg-zinc-800 rounded-md" wire:key="filter-{{ $i }}">
                     <code class="text-xs px-2 py-1 bg-white dark:bg-zinc-900 rounded">{{ $filter['key'] }}</code>
                     <span class="text-xs text-neutral-500">
                         {{ match($filter['operator']) {
@@ -779,9 +1181,9 @@ public function revertBatch(int $batchId): void
 
     {{-- ============ BULK BAR (records) ============ --}}
     @if (!empty($selectedRecords))
-        <flux:card class="p-3 bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800">
+        <flux:card class="p-3 bg-zinc-50 dark:bg-zinc-900/20 border-zinc-200 dark:border-zinc-800">
             <div class="flex flex-wrap items-center gap-2">
-                <span class="text-sm font-medium text-blue-900 dark:text-blue-100">
+                <span class="text-sm font-medium text-zinc-900 dark:text-zinc-100">
                     {{ count($selectedRecords) }} رکورد انتخاب شده
                 </span>
 
@@ -835,8 +1237,7 @@ public function revertBatch(int $batchId): void
                         size="sm"
                         variant="danger"
                         icon="trash"
-                        wire:click="bulkDelete"
-                        wire:confirm="آیا مطمئنی؟ رکوردها به سطل آشغال می‌روند."
+                        wire:click="openDeleteModal"
                     >
                         انتقال به سطل آشغال
                     </flux:button>
@@ -851,46 +1252,25 @@ public function revertBatch(int $batchId): void
 
     {{-- ============ COLUMN SELECTION BAR ============ --}}
     @if (!empty($selectedExportColumns))
-        <flux:card class="p-3 bg-violet-50 dark:bg-violet-900/20 border-violet-200 dark:border-violet-800">
+        <flux:card class="p-3 bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700">
             <div class="flex flex-wrap items-center gap-2">
-                <span class="text-sm font-medium text-violet-900 dark:text-violet-100">
+                <span class="text-sm font-medium text-zinc-800 dark:text-zinc-100">
                     {{ count($selectedExportColumns) }} ستون برای خروجی:
                 </span>
 
                 @foreach ($selectedExportColumns as $col)
-                    <code class="text-xs px-2 py-1 bg-white dark:bg-zinc-900 rounded border border-violet-200 dark:border-violet-800">
-                        {{ $col }}
+                    @php $exportColumn = $this->availableColumns[$col] ?? null; @endphp
+                    <code dir="ltr" class="text-xs px-2 py-1 bg-white dark:bg-zinc-950 rounded border border-zinc-200 dark:border-zinc-700">
+                        {{ $exportColumn ? $exportColumn['key'].' · '.$exportColumn['short'] : $col }}
                     </code>
                 @endforeach
 
                 <flux:spacer />
 
                 <flux:modal.trigger name="field-export-modal">
-                     <flux:dropdown>
-                <flux:button size="sm" variant="primary" icon="arrow-down-tray">
-                    خروجی این ستون‌ها
-                </flux:button>
-
-                <flux:menu>
-                    <flux:menu.item wire:click="exportSelected('json')" icon="document-text">
-                        JSON
-                    </flux:menu.item>
-                    <flux:menu.item wire:click="exportSelected('ndjson')" icon="document-text">
-                        NDJSON
-                    </flux:menu.item>
-                    <flux:menu.item wire:click="exportSelected('sqlite')" icon="circle-stack">
-                        SQLite
-                    </flux:menu.item>
-                    <flux:menu.separator />
-                    <flux:menu.item
-                        wire:click="exportSelected('csv')"
-                        icon="table-cells"
-                        :disabled="empty($selectedRecords)"
-                    >
-                        CSV @if (empty($selectedRecords)) (ابتدا رکورد انتخاب کنید) @endif
-                    </flux:menu.item>
-                </flux:menu>
-            </flux:dropdown>
+                    <flux:button size="sm" variant="primary" icon="arrow-down-tray">
+                        خروجی این ستون‌ها
+                    </flux:button>
                 </flux:modal.trigger>
 
                 <flux:button
@@ -908,9 +1288,15 @@ public function revertBatch(int $batchId): void
     {{-- ============ CONTENT ============ --}}
     @if ($this->records->isEmpty())
         <flux:card class="text-center py-12">
-            <flux:text>
-                @if ($showTrash) سطل آشغال خالی است. @else رکوردی یافت نشد. @endif
-            </flux:text>
+            <div class="flex flex-col items-center gap-2">
+                <flux:icon name="inbox" class="size-8 text-zinc-400" />
+                <flux:text>
+                    @if ($showTrash) سطل آشغال خالی است. @else رکوردی یافت نشد. @endif
+                </flux:text>
+                @if ($search !== '' || ! empty($filters))
+                    <flux:text class="text-xs text-zinc-500">عبارت جستجو یا فیلترها را تغییر بده.</flux:text>
+                @endif
+            </div>
             @unless ($showTrash)
                 <div class="mt-4">
                     <flux:button
@@ -930,9 +1316,42 @@ public function revertBatch(int $batchId): void
             @include('pages.projects.records.partials.tree')
         @endif
 
-        <div class="mt-4">
-            {{ $this->records->links() }}
-        </div>
+        @if ($paginationMode === 'infinite')
+            <div class="mt-4 flex flex-col items-center gap-2">
+                <flux:text class="text-xs text-neutral-500">
+                    نمایش {{ $this->records->count() }} از {{ $this->records->total() }} رکورد
+                </flux:text>
+
+                @if ($this->hasMoreRecords)
+                    <div
+                        x-data="{
+                            observing: false,
+                            init() {
+                                const target = this.$el;
+                                const observer = new IntersectionObserver((entries) => {
+                                    if (entries[0]?.isIntersecting && !this.observing) {
+                                        this.observing = true;
+                                        $wire.loadMore().finally(() => { this.observing = false; });
+                                    }
+                                }, { rootMargin: '240px' });
+                                observer.observe(target);
+                                this.$cleanup = () => observer.disconnect();
+                            }
+                        }"
+                        wire:key="infinite-sentinel-{{ $this->records->count() }}"
+                        class="flex justify-center py-2"
+                    >
+                        <flux:button type="button" variant="outline" icon="arrow-down" wire:click="loadMore">
+                            بارگذاری ادامه ({{ $this->records->total() - $this->records->count() }} رکورد دیگر)
+                        </flux:button>
+                    </div>
+                @else
+                    <flux:text class="text-xs text-neutral-400">همه‌ی رکوردها نمایش داده شد.</flux:text>
+                @endif
+            </div>
+        @else
+            @include('pages.projects.records.partials.pagination', ['paginator' => $this->records])
+        @endif
     @endif
 
     {{-- ============ MODALS ============ --}}
@@ -940,4 +1359,23 @@ public function revertBatch(int $batchId): void
     @include('pages.projects.records.partials.bulk-edit-modal')
     @include('pages.projects.records.partials.export-modal')
     @include('pages.projects.records.partials.field-export-modal')
+
+    <flux:modal name="confirm-delete-modal" wire:model="showDeleteModal" class="max-w-sm">
+        <div class="space-y-4">
+            <flux:heading size="lg">تأیید حذف</flux:heading>
+            <flux:text>
+                @if ($pendingDeleteId)
+                    این رکورد به سطل آشغال منتقل شود؟
+                @else
+                    {{ count($selectedRecords) }} رکورد انتخاب‌شده به سطل آشغال منتقل شوند؟
+                @endif
+            </flux:text>
+            <div class="flex justify-end gap-2">
+                <flux:modal.close>
+                    <flux:button variant="filled">انصراف</flux:button>
+                </flux:modal.close>
+                <flux:button variant="danger" wire:click="confirmDelete">بله، حذف</flux:button>
+            </div>
+        </div>
+    </flux:modal>
 </div>

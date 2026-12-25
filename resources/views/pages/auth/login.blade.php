@@ -1,68 +1,42 @@
-<x-layouts::auth :title="__('Log in')">
+<x-layouts::auth :title="__('ورود یا ثبت‌نام')">
     <div class="flex flex-col gap-6">
-        <x-auth-header :title="__('Log in to your account')" :description="__('Enter your email and password below to log in')" />
+        <x-auth-header :title="__('خوش اومدی!')" description="شماره موبایلت را بنویس؛ اگر حساب داشته باشی کد ورود و اگر تازه‌وارد باشی کد ثبت‌نام برایت می‌آید." />
 
-        <!-- Session Status -->
         <x-auth-session-status class="text-center" :status="session('status')" />
 
         @if ($teamInvitation)
-            <x-team-invitation-alert :invitation="$teamInvitation" :action="__('Log in')" />
+            <x-team-invitation-alert :invitation="$teamInvitation" :action="__('ورود')" />
         @endif
 
-
-        <form method="POST" action="{{ route('login.store') }}" class="flex flex-col gap-6">
+        <form method="POST" action="{{ route('login.store', array_filter(['invitation' => $invitationCode ?? null])) }}" class="flex flex-col gap-6">
             @csrf
 
-            <!-- Email Address -->
             <flux:input
-                name="email"
-                :label="__('Email address')"
-                :value="old('email')"
-                type="email"
+                name="phone"
+                label="شماره موبایل"
+                :value="old('phone')"
+                type="tel"
                 required
                 autofocus
-                autocomplete="email"
-                placeholder="email@example.com"
+                autocomplete="tel"
+                placeholder="09121234567"
+                dir="ltr"
+                data-test="login-phone"
             />
 
-            <!-- Password -->
-            <div class="relative">
-                <flux:input
-                    name="password"
-                    :label="__('Password')"
-                    type="password"
-                    required
-                    autocomplete="current-password"
-                    :placeholder="__('Password')"
-                    viewable
-                />
-
-                @if (Route::has('password.request'))
-                    <flux:link class="absolute top-0 text-sm end-0" :href="route('password.request')" wire:navigate>
-                        {{ __('Forgot your password?') }}
-                    </flux:link>
-                @endif
-            </div>
-
-            <!-- Remember Me -->
-            <flux:checkbox name="remember" :label="__('Remember me')" :checked="old('remember')" />
+            @error('phone')
+                <flux:text class="text-sm text-red-600">{{ $message }}</flux:text>
+            @enderror
 
             <div class="flex items-center justify-end">
                 <flux:button variant="primary" type="submit" class="w-full" data-test="login-button">
-                    {{ __('Log in') }}
+                    ادامه
                 </flux:button>
             </div>
         </form>
 
-        <div class="space-x-1 text-sm text-center rtl:space-x-reverse text-zinc-600 dark:text-zinc-400">
-            <span>{{ __('Don\'t have an account?') }}</span>
-            <flux:link
-                :href="$teamInvitation ? route('register', ['invitation' => $teamInvitation['code']]) : route('register')"
-                data-test="register-link"
-                wire:navigate
-            >
-                {{ __('Sign up') }}
-            </flux:link>
-        </div>
+        <p class="text-center text-sm leading-6 text-zinc-500 dark:text-zinc-400">
+            با ادامه، کد یک‌بارمصرف برایت پیامک می‌شود. نه گذرواژه‌ای لازم است، نه فرم ثبت‌نام جداگانه.
+        </p>
     </div>
 </x-layouts::auth>

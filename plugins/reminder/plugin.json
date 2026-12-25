@@ -1,0 +1,30 @@
+{
+    "id": "reminder",
+    "name": "یادآور",
+    "type": "plugin",
+    "version": "1.0.0",
+    "scopes": [
+        "global",
+        "user",
+        "team",
+        "project",
+        "record"
+    ],
+    "permissions": [
+        "records.read",
+        "reminders.write"
+    ],
+    "requires": {
+        "plugins": [
+            "theme"
+        ]
+    },
+    "provider": "Plugins\\Reminder\\Main",
+    "description": "افزونه یادآور",
+    "official": true,
+    "mandatory": true,
+    "permission_labels": {
+        "records.read": "خواندن داده",
+        "reminders.write": "مدیریت یادآورها"
+    }
+}

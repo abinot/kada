@@ -1,0 +1,33 @@
+{
+    "id": "framework",
+    "name": "چهارچوب",
+    "type": "plugin",
+    "version": "1.0.0",
+    "scopes": [
+        "global",
+        "user",
+        "team",
+        "project",
+        "record",
+        "template"
+    ],
+    "permissions": [
+        "frameworks.read",
+        "frameworks.write",
+        "frameworks.apply"
+    ],
+    "requires": {
+        "plugins": [
+            "theme"
+        ]
+    },
+    "provider": "Plugins\\Framework\\Main",
+    "description": "ساخت چهارچوب برای ثبت سریع‌تر و معتبر رکوردها",
+    "official": true,
+    "mandatory": true,
+    "permission_labels": {
+        "frameworks.read": "خواندن چهارچوب‌ها",
+        "frameworks.write": "نوشتن روی چهارچوب‌ها",
+        "frameworks.apply": "اعمال چهارچوب"
+    }
+}

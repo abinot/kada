@@ -57,7 +57,7 @@ new class extends Component
 
         $this->populateTeamData();
 
-        Flux::toast(variant: 'success', text: __('Team updated.'));
+        Flux::toast(variant: 'success', text: 'تیم به‌روزرسانی شد.');
 
         $this->redirectRoute('teams.edit', ['team' => $this->teamModel->fresh()->uuid], navigate: true);
     }
@@ -77,7 +77,7 @@ new class extends Component
 
         $this->populateTeamData();
 
-        Flux::toast(variant: 'success', text: __('Member role updated.'));
+        Flux::toast(variant: 'success', text: 'نقش عضو به‌روزرسانی شد.');
     }
 
     private function populateTeamData(): void
@@ -96,7 +96,7 @@ new class extends Component
         $this->members = $team->members()->get()->map(fn ($member) => [
             'id' => $member->id,
             'name' => $member->name,
-            'email' => $member->email,
+            'phone' => $member->phone ?? '',
             'avatar' => $member->avatar ?? null,
             'initials' => $member->initials(),
             'role' => $member->pivot->role->value,
@@ -108,7 +108,7 @@ new class extends Component
             ->get()
             ->map(fn ($invitation) => [
                 'code' => $invitation->code,
-                'email' => $invitation->email,
+                'phone' => $invitation->phone,
                 'role' => $invitation->role->value,
                 'role_label' => $invitation->role->label(),
                 'created_at' => $invitation->created_at->toISOString(),
@@ -124,8 +124,8 @@ new class extends Component
         $teamName = $this->teamData['name'] ?? $this->teamModel->name;
 
         $title = $this->permissions->canUpdateTeam
-            ? __('Edit :name', ['name' => $teamName])
-            : __('View :name', ['name' => $teamName]);
+            ? "ویرایش {$teamName}"
+            : "مشاهده {$teamName}";
 
         return $this->view()->title($title);
     }
@@ -140,18 +140,18 @@ new class extends Component
 <section class="w-full">
     @include('partials.settings-heading')
 
-    <flux:heading level="2" class="sr-only">{{ __('Teams') }}</flux:heading>
+    <flux:heading level="2" class="sr-only">تیم‌ها</flux:heading>
 
-    <x-pages::settings.layout :heading="__('Teams')" :subheading="__('Manage your team settings')">
+    <x-pages::settings.layout heading="تنظیمات تیم" subheading="اعضا و تنظیمات تیم را مدیریت کن">
         <div class="space-y-10">
             <div class="space-y-6">
                 @if ($this->permissions->canUpdateTeam)
                     <div class="space-y-4">
                         <form wire:submit="updateTeam" class="space-y-6">
-                            <flux:input wire:model="teamName" :label="__('Team name')" required data-test="team-name-input" />
+                            <flux:input wire:model="teamName" label="نام تیم" required data-test="team-name-input" />
 
                             <flux:button variant="primary" type="submit" data-test="team-save-button">
-                                {{ __('Save') }}
+                                ذخیره
                             </flux:button>
                         </form>
                     </div>
@@ -163,18 +163,18 @@ new class extends Component
             </div>
 
             <div class="space-y-6">
-                <div class="flex items-center justify-between">
+                <div class="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                        <flux:heading>{{ __('Team members') }}</flux:heading>
+                        <flux:heading>اعضای تیم</flux:heading>
                         @if ($this->permissions->canAddMember || $this->permissions->canUpdateMember || $this->permissions->canRemoveMember)
-                            <flux:subheading>{{ __('Manage who belongs to this team') }}</flux:subheading>
+                            <flux:subheading>اعضای این تیم را مدیریت کن</flux:subheading>
                         @endif
                     </div>
 
                     @if ($this->permissions->canCreateInvitation)
                         <flux:modal.trigger name="invite-member">
                             <flux:button variant="primary" icon="user-plus" data-test="invite-member-button">
-                                {{ __('Invite member') }}
+                                دعوت عضو
                             </flux:button>
                         </flux:modal.trigger>
                     @endif
@@ -182,16 +182,16 @@ new class extends Component
 
                 <div class="space-y-3">
                     @foreach ($members as $member)
-                        <div class="flex items-center justify-between rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900" data-test="member-row">
-                            <div class="flex items-center gap-4">
+                        <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900" data-test="member-row">
+                            <div class="flex min-w-0 items-center gap-4">
                                 <flux:avatar :name="$member['name']" :initials="$member['initials']" />
-                                <div>
-                                    <div class="font-medium">{{ $member['name'] }}</div>
-                                    <flux:text class="text-sm text-zinc-500 dark:text-zinc-400">{{ $member['email'] }}</flux:text>
+                                <div class="min-w-0">
+                                    <div class="truncate font-medium">{{ $member['name'] }}</div>
+                                    <flux:text class="text-sm text-zinc-500 dark:text-zinc-400" dir="ltr">{{ $member['phone'] }}</flux:text>
                                 </div>
                             </div>
 
-                            <div class="flex items-center gap-2">
+                            <div class="flex shrink-0 items-center gap-2">
                                 @if ($member['role'] !== 'owner' && $this->permissions->canUpdateMember)
                                     <flux:dropdown position="bottom" align="end">
                                         <flux:button variant="outline" size="sm" icon:trailing="chevron-down" data-test="member-role-trigger">
@@ -216,7 +216,7 @@ new class extends Component
 
                                 @if ($member['role'] !== 'owner' && $this->permissions->canRemoveMember)
                                     <flux:modal.trigger name="remove-member-{{ $member['id'] }}">
-                                        <flux:tooltip :content="__('Remove member')">
+                                        <flux:tooltip :content="__('حذف عضو')">
                                             <flux:button
                                                 variant="ghost"
                                                 size="sm"
@@ -245,26 +245,26 @@ new class extends Component
             @if (count($invitations) > 0)
                 <div class="space-y-6">
                     <div>
-                        <flux:heading>{{ __('Pending invitations') }}</flux:heading>
-                        <flux:subheading>{{ __('Invitations that have not been accepted yet') }}</flux:subheading>
+                        <flux:heading>دعوت‌نامه‌های در انتظار</flux:heading>
+                        <flux:subheading>دعوت‌نامه‌هایی که هنوز پذیرفته نشده‌اند</flux:subheading>
                     </div>
 
                     <div class="space-y-3">
                         @foreach ($invitations as $invitation)
-                            <div class="flex items-center justify-between rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900" data-test="invitation-row">
-                                <div class="flex items-center gap-4">
-                                    <div class="flex size-10 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-800">
-                                        <flux:icon name="envelope" class="text-zinc-500" />
+                            <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900" data-test="invitation-row">
+                                <div class="flex min-w-0 items-center gap-4">
+                                    <div class="flex size-10 shrink-0 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-800">
+                                        <flux:icon name="device-phone-mobile" class="text-zinc-500" />
                                     </div>
-                                    <div>
-                                        <div class="font-medium">{{ $invitation['email'] }}</div>
+                                    <div class="min-w-0">
+                                        <div class="font-medium" dir="ltr">{{ $invitation['phone'] }}</div>
                                         <flux:text class="text-sm text-zinc-500 dark:text-zinc-400">{{ $invitation['role_label'] }}</flux:text>
                                     </div>
                                 </div>
 
                                 @if ($this->permissions->canCancelInvitation)
                                     <flux:modal.trigger name="cancel-invitation-{{ $invitation['code'] }}">
-                                        <flux:tooltip :content="__('Cancel invitation')">
+                                        <flux:tooltip :content="__('لغو دعوت')">
                                             <flux:button
                                                 variant="ghost"
                                                 size="sm"
@@ -279,7 +279,7 @@ new class extends Component
                                 <livewire:pages::teams.cancel-invitation-modal
                                     :team="$teamModel"
                                     :invitation-code="$invitation['code']"
-                                    :invitation-email="$invitation['email']"
+                                    :invitation-phone="$invitation['phone']"
                                     :modal-name="'cancel-invitation-'.$invitation['code']"
                                     :key="'cancel-invitation-modal-'.$invitation['code']"
                                 />
@@ -292,19 +292,19 @@ new class extends Component
             @if ($this->permissions->canDeleteTeam && ! $teamData['is_personal'])
                 <div class="space-y-6">
                     <div>
-                        <flux:heading>{{ __('Delete team') }}</flux:heading>
-                        <flux:subheading>{{ __('Permanently delete your team') }}</flux:subheading>
+                        <flux:heading>حذف تیم</flux:heading>
+                        <flux:subheading>تیم را برای همیشه حذف کن</flux:subheading>
                     </div>
 
                     <div class="space-y-4 rounded-lg border border-red-200 bg-red-50 p-4 text-red-700 dark:border-red-200/10 dark:bg-red-900/20 dark:text-red-100">
                         <div>
-                            <p class="font-medium">{{ __('Warning') }}</p>
-                            <p class="text-sm">{{ __('Please proceed with caution, this cannot be undone.') }}</p>
+                            <p class="font-medium">هشدار</p>
+                            <p class="text-sm">با احتیاط ادامه بده؛ این کار قابل بازگشت نیست.</p>
                         </div>
 
                         <flux:modal.trigger name="delete-team">
                             <flux:button variant="danger" data-test="delete-team-button">
-                                {{ __('Delete team') }}
+                                حذف تیم
                             </flux:button>
                         </flux:modal.trigger>
                     </div>

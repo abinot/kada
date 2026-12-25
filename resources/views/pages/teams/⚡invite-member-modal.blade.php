@@ -2,12 +2,11 @@
 
 use App\Enums\TeamRole;
 use App\Models\Team;
-use App\Notifications\Teams\TeamInvitation as TeamInvitationNotification;
 use App\Rules\UniqueTeamInvitation;
+use App\Support\PhoneNumber;
 use Flux\Flux;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
-use Illuminate\Support\Facades\Notification;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Component;
@@ -15,7 +14,7 @@ use Livewire\Component;
 new class extends Component {
     public Team $team;
 
-    public string $inviteEmail = '';
+    public string $invitePhone = '';
 
     public string $inviteRole = 'member';
 
@@ -28,25 +27,24 @@ new class extends Component {
     {
         Gate::authorize('inviteMember', $this->team);
 
+        $this->invitePhone = PhoneNumber::normalize($this->invitePhone) ?? $this->invitePhone;
+
         $validated = $this->validate([
-            'inviteEmail' => ['required', 'string', 'email', 'max:255', new UniqueTeamInvitation($this->team)],
+            'invitePhone' => ['required', 'string', 'regex:/^09\\d{9}$/', new UniqueTeamInvitation($this->team)],
             'inviteRole' => ['required', 'string', Rule::enum(TeamRole::class)],
         ]);
 
-        $invitation = $this->team->invitations()->create([
-            'email' => $validated['inviteEmail'],
+        $this->team->invitations()->create([
+            'phone' => $validated['invitePhone'],
             'role' => TeamRole::from($validated['inviteRole']),
             'invited_by' => Auth::id(),
             'expires_at' => now()->addDays(3),
         ]);
 
-        Notification::route('mail', $invitation->email)
-            ->notify(new TeamInvitationNotification($invitation));
-
-        $this->reset('inviteEmail', 'inviteRole');
+        $this->reset('invitePhone', 'inviteRole');
         $this->dispatch('close-modal', name: 'invite-member');
 
-        Flux::toast(variant: 'success', text: __('Invitation sent.'));
+        Flux::toast(variant: 'success', text: 'دعوت‌نامه ثبت شد.');
 
         $this->redirectRoute('teams.edit', ['team' => $this->team->uuid], navigate: true);
     }
@@ -61,14 +59,14 @@ new class extends Component {
 <flux:modal name="invite-member" :show="$errors->isNotEmpty()" focusable class="max-w-lg">
     <form wire:submit="createInvitation" class="space-y-6">
         <div>
-            <flux:heading size="lg">{{ __('Invite a team member') }}</flux:heading>
-            <flux:subheading>{{ __('Send an invitation to join this team.') }}</flux:subheading>
+            <flux:heading size="lg">دعوت عضو جدید به تیم</flux:heading>
+            <flux:subheading>برای پیوستن به این تیم، دعوت‌نامه بفرست.</flux:subheading>
         </div>
 
         <div class="space-y-4">
-            <flux:input wire:model="inviteEmail" type="email" :label="__('Email address')" required data-test="invite-email" />
+            <flux:input wire:model="invitePhone" type="tel" label="شماره موبایل" dir="ltr" required data-test="invite-phone" />
 
-            <flux:select wire:model="inviteRole" :label="__('Role')" data-test="invite-role">
+            <flux:select wire:model="inviteRole" label="نقش" data-test="invite-role">
                 @foreach ($this->availableRoles as $role)
                     <flux:select.option value="{{ $role['value'] }}">{{ $role['label'] }}</flux:select.option>
                 @endforeach
@@ -77,9 +75,9 @@ new class extends Component {
 
         <div class="flex justify-end space-x-2 rtl:space-x-reverse">
             <flux:modal.close>
-                <flux:button variant="filled">{{ __('Cancel') }}</flux:button>
+                <flux:button variant="filled">انصراف</flux:button>
             </flux:modal.close>
-            <flux:button variant="primary" type="submit" data-test="invite-submit">{{ __('Send invitation') }}</flux:button>
+            <flux:button variant="primary" type="submit" data-test="invite-submit">ارسال دعوت‌نامه</flux:button>
         </div>
     </form>
 </flux:modal>

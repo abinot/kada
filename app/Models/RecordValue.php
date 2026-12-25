@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use Database\Factories\RecordValueFactory;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -9,7 +11,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class RecordValue extends Model
 {
-    /** @use HasFactory<\Database\Factories\RecordValueFactory> */
+    /** @use HasFactory<RecordValueFactory> */
     use HasFactory;
 
     protected $fillable = [
@@ -25,6 +27,7 @@ class RecordValue extends Model
         'value_boolean',
         'sort_order',
         'kind',
+        'plugin_slug',
     ];
 
     protected $casts = [
@@ -35,6 +38,16 @@ class RecordValue extends Model
     ];
 
     // ---------- روابط ----------
+
+    public function scopeCore(Builder $query): void
+    {
+        $query->whereNull('plugin_slug');
+    }
+
+    public function scopeForPlugin(Builder $query, string $pluginSlug): void
+    {
+        $query->where('plugin_slug', $pluginSlug);
+    }
 
     public function record(): BelongsTo
     {
@@ -48,7 +61,9 @@ class RecordValue extends Model
 
     public function children(): HasMany
     {
-        return $this->hasMany(RecordValue::class, 'parent_id')->orderBy('sort_order');
+        return $this->hasMany(RecordValue::class, 'parent_id')
+            ->orderBy('sort_order')
+            ->orderBy('id');
     }
 
     /**
@@ -57,6 +72,29 @@ class RecordValue extends Model
     public function descendants(): HasMany
     {
         return $this->children()->with('descendants');
+    }
+
+    /**
+     * شناسه‌ی کوتاه نمایشی و پایدار برای هر record_value.
+     * نمونه: hw3...yuof
+     */
+    public static function shortHashForId(int|string $id): string
+    {
+        $hash = hash('sha256', 'kada-record-value:'.$id);
+        $first = substr(base_convert(substr($hash, 0, 12), 16, 36), 0, 3);
+        $last = substr(base_convert(substr($hash, -12), 16, 36), -4);
+
+        return $first.'...'.$last;
+    }
+
+    public function shortHash(): string
+    {
+        return static::shortHashForId($this->id);
+    }
+
+    public function identity(): string
+    {
+        return 'rv-'.$this->id;
     }
 
     // ---------- مقدار ----------
@@ -90,6 +128,7 @@ class RecordValue extends Model
                 'value_date' => null,
                 'value_boolean' => null,
             ]);
+
             return;
         }
 
@@ -172,7 +211,9 @@ class RecordValue extends Model
 
         while ($current->parent_id !== null) {
             $current = $current->parent()->first();
-            if (! $current) break;
+            if (! $current) {
+                break;
+            }
             array_unshift($parts, $current->key);
         }
 
@@ -189,7 +230,9 @@ class RecordValue extends Model
 
         while ($current->parent_id !== null) {
             $current = $current->parent()->first();
-            if (! $current) break;
+            if (! $current) {
+                break;
+            }
             $depth++;
         }
 

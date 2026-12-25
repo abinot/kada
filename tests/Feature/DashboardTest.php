@@ -20,3 +20,18 @@ test('authenticated users can visit the khoneh', function () {
 
     $response->assertOk();
 });
+
+test('the direct khoneh path renders the workspace dashboard', function () {
+    $user = User::factory()->create();
+    $team = $user->currentTeam;
+
+    $this->actingAs($user)
+        ->get('/khoneh')
+        ->assertOk()
+        ->assertSee('میزکارهای من');
+
+    $this->actingAs($user)
+        ->get(route('khoneh', ['current_team' => $team->uuid]))
+        ->assertOk()
+        ->assertSee('پروژه‌ها');
+});

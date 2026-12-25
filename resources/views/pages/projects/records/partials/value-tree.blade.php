@@ -1,9 +1,9 @@
 @foreach ($nodes as $node)
     <div
-        class="border-r-2 border-neutral-200 dark:border-neutral-700 pr-4 my-2"
-        style="margin-right: {{ $level * 1.5 }}rem"
+        class="border-s-2 border-neutral-200 dark:border-neutral-700 ps-2 sm:ps-4 my-2"
+        style="margin-inline-start: {{ min($level * 0.75, 3) }}rem"
     >
-        <div class="flex items-start gap-2">
+        <div class="flex flex-wrap items-start gap-2">
             <div class="font-medium text-sm">{{ $node->key }}</div>
             @if ($node->label)
                 <div class="text-xs text-neutral-400">{{ $node->label }}</div>

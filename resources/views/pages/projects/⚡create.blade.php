@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Project;
+use App\Support\TeamContext;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Validate;
@@ -18,7 +19,7 @@ new #[Layout('layouts.app')] #[Title('پروژه جدید')] class extends Compo
     {
         $this->validate();
 
-        $team = auth()->user()->currentTeam;
+        $team = TeamContext::resolve();
         abort_if(! $team, 403);
 
         $project = Project::create([
@@ -37,12 +38,12 @@ new #[Layout('layouts.app')] #[Title('پروژه جدید')] class extends Compo
 
     public function with(): array
     {
-        return ['team' => auth()->user()->currentTeam];
+        return ['team' => TeamContext::resolve()];
     }
 };
 ?>
 
-<div class="p-4 md:p-6 max-w-2xl mx-auto">
+<div class="p-3 sm:p-4 md:p-6">
     <flux:card>
         <flux:heading size="lg">ساخت پروژه جدید</flux:heading>
 

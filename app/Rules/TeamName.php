@@ -185,7 +185,7 @@ class TeamName implements ValidationRule
                 'integration',
                 'interfaces',
                 'introduction',
-                'invalid-email-address',
+                'invalid-address',
                 'investors',
                 'invoice',
                 'invoices',

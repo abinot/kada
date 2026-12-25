@@ -1,65 +1,37 @@
 <?php
 
+use App\Models\OtpChallenge;
 use App\Models\User;
-use Illuminate\Auth\Notifications\ResetPassword;
-use Illuminate\Support\Facades\Notification;
-use Laravel\Fortify\Features;
+use Illuminate\Support\Facades\Route;
 
-beforeEach(function () {
-    $this->skipUnlessFortifyHas(Features::resetPasswords());
+test('password reset routes are not available', function () {
+    expect(Route::has('password.request'))->toBeFalse()
+        ->and(Route::has('password.reset'))->toBeFalse()
+        ->and(Route::has('password.update'))->toBeFalse();
+
+    $this->get('/forgot-password')->assertNotFound();
+    $this->get('/reset-password/any-token')->assertNotFound();
 });
 
-test('reset password link screen can be rendered', function () {
-    $response = $this->get(route('password.request'));
-
-    $response->assertOk();
-});
-
-test('reset password link can be requested', function () {
-    Notification::fake();
-
+test('users can resend the OTP code without a password', function () {
     $user = User::factory()->create();
 
-    $this->post(route('password.request'), ['email' => $user->email]);
+    $this->post(route('login.store'), ['phone' => $user->phone])
+        ->assertRedirect(route('otp.verify'));
 
-    Notification::assertSentTo($user, ResetPassword::class);
-});
+    $firstChallenge = OtpChallenge::query()->sole();
+    $response = $this->post(route('otp.resend'));
 
-test('reset password screen can be rendered', function () {
-    Notification::fake();
+    $response->assertSessionHasNoErrors()
+        ->assertRedirect(route('otp.verify'));
 
-    $user = User::factory()->create();
+    expect($firstChallenge->fresh()->consumed_at)->not->toBeNull()
+        ->and(OtpChallenge::query()->count())->toBe(2);
 
-    $this->post(route('password.request'), ['email' => $user->email]);
+    $code = session('otp_exposed_code');
 
-    Notification::assertSentTo($user, ResetPassword::class, function ($notification) {
-        $response = $this->get(route('password.reset', $notification->token));
+    $this->post(route('otp.verify.submit'), ['code' => $code])
+        ->assertSessionHasNoErrors();
 
-        $response->assertOk();
-
-        return true;
-    });
-});
-
-test('password can be reset with valid token', function () {
-    Notification::fake();
-
-    $user = User::factory()->create();
-
-    $this->post(route('password.request'), ['email' => $user->email]);
-
-    Notification::assertSentTo($user, ResetPassword::class, function ($notification) use ($user) {
-        $response = $this->post(route('password.update'), [
-            'token' => $notification->token,
-            'email' => $user->email,
-            'password' => 'password',
-            'password_confirmation' => 'password',
-        ]);
-
-        $response
-            ->assertSessionHasNoErrors()
-            ->assertRedirect(route('login', absolute: false));
-
-        return true;
-    });
+    $this->assertAuthenticatedAs($user);
 });

@@ -1,0 +1,10 @@
+{
+    "id": "theme",
+    "name": "پوسته",
+    "type": "module",
+    "version": "1.0.0",
+    "scopes": ["global"],
+    "permissions": [],
+    "provider": "Modules\\Theme\\Main",
+    "description": "ماژول اجباری پوسته"
+}

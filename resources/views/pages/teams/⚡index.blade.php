@@ -12,7 +12,7 @@ use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 
-new #[Title('Teams')] class extends Component {
+new #[Title('تیم‌ها')] class extends Component {
     public string $name = '';
 
     public function createTeam(CreateTeam $createTeam): void
@@ -27,7 +27,7 @@ new #[Title('Teams')] class extends Component {
 
         $this->reset('name');
 
-        Flux::toast(variant: 'success', text: __('Team created.'));
+        Flux::toast(variant: 'success', text: 'تیم ساخته شد.');
 
         $this->redirectRoute('teams.edit', ['team' => $team->uuid], navigate: true);
     }
@@ -53,7 +53,7 @@ new #[Title('Teams')] class extends Component {
 
         $this->dispatch('close-modal', name: "leave-team-{$teamId}");
 
-        Flux::toast(variant: 'success', text: __('You left the team ":name"', ['name' => $team->name]));
+        Flux::toast(variant: 'success', text: "از تیم «{$team->name}» خارج شدی.");
 
         $this->redirectRoute('teams.index', navigate: true);
     }
@@ -71,36 +71,36 @@ new #[Title('Teams')] class extends Component {
 <section class="w-full">
     @include('partials.settings-heading')
 
-    <flux:heading level="2" class="sr-only">{{ __('Teams') }}</flux:heading>
+    <flux:heading level="2" class="sr-only">تیم‌ها</flux:heading>
 
-    <x-pages::settings.layout :heading="__('Teams')" :subheading="__('Manage your teams and team memberships')">
+    <x-pages::settings.layout heading="تیم‌ها و میزکارها" subheading="تیم‌ها و عضویت‌هایت را مدیریت کن">
         <div class="flex items-center justify-end">
             <flux:modal.trigger name="create-team">
                 <flux:button variant="primary" icon="plus" x-data="" x-on:click.prevent="$dispatch('open-modal', 'create-team')" data-test="teams-new-team-button">
-                    {{ __('New team') }}
+                    تیم جدید
                 </flux:button>
             </flux:modal.trigger>
         </div>
 
         <div class="mt-6 space-y-3">
             @forelse ($this->teams as $team)
-                <div class="flex items-center justify-between gap-4 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900" data-test="team-row">
-                    <div class="flex items-center gap-4">
-                        <div>
-                            <div class="flex items-center gap-2">
-                                <span class="font-medium">{{ $team->name }}</span>
+                <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900" data-test="team-row">
+                    <div class="flex min-w-0 items-center gap-4">
+                        <div class="min-w-0">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="truncate font-medium">{{ $team->name }}</span>
                                 @if ($team->isPersonal)
-                                    <flux:badge color="zinc">{{ __('Personal') }}</flux:badge>
+                                    <flux:badge color="zinc">شخصی</flux:badge>
                                 @endif
                             </div>
                             <flux:text class="text-sm text-zinc-500 dark:text-zinc-400">{{ $team->roleLabel }}</flux:text>
                         </div>
                     </div>
 
-                    <div class="flex items-center gap-1">
+                    <div class="flex shrink-0 items-center gap-1">
                         @if (! $team->isPersonal && $team->role !== 'owner')
                             <flux:modal.trigger :name="'leave-team-'.$team->id">
-                                <flux:tooltip :content="__('Leave team')">
+                                <flux:tooltip :content="__('ترک تیم')">
                                     <flux:button
                                         variant="ghost"
                                         size="sm"
@@ -113,7 +113,7 @@ new #[Title('Teams')] class extends Component {
                             </flux:modal.trigger>
                         @endif
 
-                        <flux:tooltip :content="$team->role === 'member' ? __('View team') : __('Edit team')">
+                        <flux:tooltip :content="$team->role === 'member' ? 'مشاهده تیم' : 'ویرایش تیم'">
                             <flux:button
                                 variant="ghost"
                                 size="sm"
@@ -130,19 +130,19 @@ new #[Title('Teams')] class extends Component {
                     <flux:modal :name="'leave-team-'.$team->id" focusable class="max-w-lg">
                         <form wire:submit="leaveTeam({{ $team->id }})" class="space-y-6">
                             <div>
-                                <flux:heading size="lg">{{ __('Leave team') }}</flux:heading>
+                                <flux:heading size="lg">ترک تیم</flux:heading>
                                 <flux:subheading>
-                                    {{ __('Are you sure you want to leave :name?', ['name' => $team->name]) }}
+                                    مطمئنی می‌خواهی از تیم «{{ $team->name }}» خارج شوی؟
                                 </flux:subheading>
                             </div>
 
                             <div class="flex justify-end space-x-2 rtl:space-x-reverse">
                                 <flux:modal.close>
-                                    <flux:button variant="filled">{{ __('Cancel') }}</flux:button>
+                                    <flux:button variant="filled">انصراف</flux:button>
                                 </flux:modal.close>
 
                                 <flux:button variant="danger" type="submit" data-test="leave-team-confirm">
-                                    {{ __('Leave team') }}
+                                    ترک تیم
                                 </flux:button>
                             </div>
                         </form>
@@ -150,7 +150,7 @@ new #[Title('Teams')] class extends Component {
                 @endif
             @empty
                 <flux:text class="py-8 text-center text-zinc-500 dark:text-zinc-400">
-                    {{ __('You don\'t belong to any teams yet.') }}
+                    هنوز عضو هیچ تیمی نیستی.
                 </flux:text>
             @endforelse
         </div>
@@ -159,19 +159,19 @@ new #[Title('Teams')] class extends Component {
     <flux:modal name="create-team" :show="$errors->isNotEmpty()" focusable class="max-w-lg">
         <form wire:submit="createTeam" class="space-y-6">
             <div>
-                <flux:heading size="lg">{{ __('Create a new team') }}</flux:heading>
-                <flux:subheading>{{ __('Give your team a name to get started.') }}</flux:subheading>
+                <flux:heading size="lg">ساخت تیم جدید</flux:heading>
+                <flux:subheading>یک نام برای تیمت انتخاب کن تا شروع کنیم.</flux:subheading>
             </div>
 
-            <flux:input wire:model="name" :label="__('Team name')" type="text" required autofocus data-test="create-team-name" />
+            <flux:input wire:model="name" label="نام تیم" type="text" required autofocus data-test="create-team-name" />
 
             <div class="flex justify-end space-x-2 rtl:space-x-reverse">
                 <flux:modal.close>
-                    <flux:button variant="filled">{{ __('Cancel') }}</flux:button>
+                    <flux:button variant="filled">انصراف</flux:button>
                 </flux:modal.close>
 
                 <flux:button variant="primary" type="submit" data-test="create-team-submit">
-                    {{ __('Create team') }}
+                    ساخت تیم
                 </flux:button>
             </div>
         </form>

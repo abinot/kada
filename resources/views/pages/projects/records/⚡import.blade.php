@@ -5,12 +5,13 @@ use App\Models\Project;
 use App\Services\RecordImporter;
 use Flux\Flux;
 use Livewire\Attributes\Computed;
+use App\Support\TeamContext;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 
-new #[Layout('layouts.app')] #[Title('Import رکوردها')] class extends Component
+new #[Layout('layouts.app')] #[Title('ورود داده به پروژه')] class extends Component
 {
     use WithFileUploads;
 
@@ -29,7 +30,7 @@ new #[Layout('layouts.app')] #[Title('Import رکوردها')] class extends Com
 
     public function mount(Project $project): void
     {
-        $this->team = auth()->user()->currentTeam;
+        $this->team = TeamContext::resolve($project ?? null);
         abort_if(! $this->team, 403);
         abort_if($project->team_id !== $this->team->id, 404);
         $this->project = $project;
@@ -59,7 +60,7 @@ new #[Layout('layouts.app')] #[Title('Import رکوردها')] class extends Com
     public function import(): void
     {
         if (! $this->confirmedBackup) {
-            $this->addError('confirmedBackup', 'قبل از import باید تأیید کنی که بکاپ گرفته‌ای.');
+            $this->addError('confirmedBackup', 'قبل از ورود داده باید تأیید کنی که بکاپ گرفته‌ای.');
             return;
         }
 
@@ -84,7 +85,7 @@ new #[Layout('layouts.app')] #[Title('Import رکوردها')] class extends Com
 
         Flux::toast(
             variant: 'success',
-            text: $batch->record_count.' رکورد با موفقیت import شد.',
+            text: $batch->record_count.' رکورد با موفقیت وارد شد.',
         );
 
         unset($this->importBatches);
@@ -119,11 +120,11 @@ new #[Layout('layouts.app')] #[Title('Import رکوردها')] class extends Com
 };
 ?>
 
-<div class="p-4 md:p-6 max-w-5xl mx-auto space-y-6">
+<div class="p-3 sm:p-4 md:p-6 space-y-4 md:space-y-6">
     {{-- هدر --}}
     <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
-            <flux:heading size="xl">Import رکوردها</flux:heading>
+            <flux:heading size="xl">ورود داده به پروژه</flux:heading>
             <flux:subheading>وارد کردن رکوردها به «{{ $project->name }}»</flux:subheading>
         </div>
 
@@ -143,10 +144,10 @@ new #[Layout('layouts.app')] #[Title('Import رکوردها')] class extends Com
             <flux:icon name="exclamation-triangle" class="size-6 text-amber-600 flex-shrink-0" />
             <div class="flex-1 space-y-2">
                 <flux:heading size="sm" class="text-amber-900 dark:text-amber-100">
-                    قبل از Import، بکاپ بگیر
+                    قبل از ورود داده، بکاپ بگیر
                 </flux:heading>
                 <flux:text class="text-sm text-amber-800 dark:text-amber-200">
-                    اگر import با داده‌های موجود تداخل کرد، می‌توانی از تاریخچه‌ی import ها کل آن batch را برگردانی.
+                    اگر ورود داده با داده‌های موجود تداخل کرد، می‌توانی از تاریخچه‌ی ورود داده‌ها کل آن دسته را برگردانی.
                     ولی احتیاط شرط عقل است.
                 </flux:text>
             </div>
@@ -162,16 +163,16 @@ new #[Layout('layouts.app')] #[Title('Import رکوردها')] class extends Com
             </flux:text>
 
             <div class="border-2 border-dashed border-zinc-300 dark:border-zinc-600 rounded-lg p-8 text-center">
-                <flux:icon name="cloud-arrow-up" class="size-12 mx-auto text-zinc-400" />
+                <flux:icon name="cloud-arrow-up" class="size-12 text-zinc-400" />
 
                 <input
                     type="file"
                     wire:model="file"
                     accept=".json,.ndjson,.jsonl,.sqlite,.sqlite3,.db"
-                    class="mt-4 mx-auto block text-sm"
+                    class="mt-4 block text-sm"
                 />
 
-                <div wire:loading wire:target="file" class="mt-3 text-sm text-blue-600">
+                <div wire:loading wire:target="file" class="mt-3 text-sm text-zinc-600">
                     در حال پردازش فایل...
                 </div>
             </div>
@@ -195,7 +196,7 @@ new #[Layout('layouts.app')] #[Title('Import رکوردها')] class extends Com
         <flux:card class="space-y-4">
             <div class="flex items-center justify-between">
                 <div>
-                    <flux:heading size="lg">پیش‌نمایش import</flux:heading>
+                    <flux:heading size="lg">پیش‌نمایش ورود داده</flux:heading>
                     <flux:subheading>فرمت: {{ strtoupper($preview['format'] ?? 'unknown') }}</flux:subheading>
                 </div>
                 <flux:button variant="ghost" icon="x-mark" wire:click="cancel">
@@ -224,9 +225,9 @@ new #[Layout('layouts.app')] #[Title('Import رکوردها')] class extends Com
             </div>
 
             @if (! empty($preview['has_nested']))
-                <div class="flex items-center gap-2 text-sm text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-900/20 p-2 rounded">
+                <div class="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-800 p-2 rounded">
                     <flux:icon name="information-circle" class="size-4" />
-                    این فایل شامل مقادیر تودرتو (درختی) است. ساختار درخت در import حفظ می‌شود.
+                    این فایل شامل مقادیر تودرتو (درختی) است. ساختار درخت در ورود داده حفظ می‌شود.
                 </div>
             @endif
 
@@ -304,7 +305,7 @@ new #[Layout('layouts.app')] #[Title('Import رکوردها')] class extends Com
 
              <flux:checkbox
     wire:model.live="confirmedBackup"
-    label="تأیید می‌کنم که قبل از import بکاپ گرفته‌ام"
+    label="تأیید می‌کنم که قبل از ورود داده بکاپ گرفته‌ام"
 />
 
                 @error('confirmedBackup')
@@ -321,16 +322,16 @@ new #[Layout('layouts.app')] #[Title('Import رکوردها')] class extends Com
                     wire:click="import"
                     :disabled="! $confirmedBackup"
                 >
-                    Import {{ number_format($preview['total'] ?? 0) }} رکورد
+                    ورود {{ number_format($preview['total'] ?? 0) }} رکورد
                 </flux:button>
             </div>
         </flux:card>
     @endif
 
-    {{-- تاریخچه import ها --}}
+    {{-- تاریخچه ورود داده‌ها --}}
     @if ($this->importBatches->isNotEmpty())
         <flux:card class="space-y-3">
-            <flux:heading size="sm">تاریخچه‌ی import ها</flux:heading>
+            <flux:heading size="sm">تاریخچه‌ی ورود داده‌ها</flux:heading>
 
             @foreach ($this->importBatches as $batch)
                 <div class="flex items-center gap-3 p-3 rounded-md border border-zinc-200 dark:border-zinc-700">
@@ -343,7 +344,12 @@ new #[Layout('layouts.app')] #[Title('Import رکوردها')] class extends Com
                                 'failed' => 'red',
                                 default => 'amber',
                             } }}">
-                                {{ $batch->status }}
+                                {{ match($batch->status) {
+                                    'completed' => 'تکمیل‌شده',
+                                    'reverted' => 'برگردانده‌شده',
+                                    'failed' => 'ناموفق',
+                                    default => 'در حال پردازش',
+                                } }}
                             </flux:badge>
                             <span class="text-xs text-neutral-500">{{ strtoupper($batch->format) }}</span>
                         </div>
@@ -361,7 +367,7 @@ new #[Layout('layouts.app')] #[Title('Import رکوردها')] class extends Com
                             icon="arrow-uturn-left"
                             class="text-red-600"
                             wire:click="revert({{ $batch->id }})"
-                            wire:confirm="همه‌ی {{ $batch->record_count }} رکورد این import حذف می‌شوند. مطمئنی؟"
+                            wire:confirm="همه‌ی {{ $batch->record_count }} رکورد این ورود داده حذف می‌شوند. مطمئنی؟"
                         >
                             برگرداندن
                         </flux:button>

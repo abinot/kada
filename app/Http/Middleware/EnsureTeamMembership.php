@@ -18,15 +18,17 @@ class EnsureTeamMembership
      */
     public function handle(Request $request, Closure $next, ?string $minimumRole = null): Response
     {
-        [$user, $team] = [$request->user(), $this->team($request)];
+        $user = $request->user();
+        $team = $this->team($request);
+        $hasTeamRouteParameter = ($request->route('current_team') ?? $request->route('team')) !== null;
 
-        abort_if(! $user || ! $team || ! $user->belongsToTeam($team), 403);
+        abort_if(! $user, 403);
+
+        if ($hasTeamRouteParameter) {
+            abort_if(! $team || ! $user->belongsToTeam($team), 403);
+        }
 
         $this->ensureTeamMemberHasRequiredRole($user, $team, $minimumRole);
-
-        if ($request->route('current_team') && ! $user->isCurrentTeam($team)) {
-            $user->switchTeam($team);
-        }
 
         return $next($request);
     }
@@ -34,11 +36,13 @@ class EnsureTeamMembership
     /**
      * Ensure the given user has at least the given role, if applicable.
      */
-    protected function ensureTeamMemberHasRequiredRole(User $user, Team $team, ?string $minimumRole): void
+    protected function ensureTeamMemberHasRequiredRole(User $user, ?Team $team, ?string $minimumRole): void
     {
         if ($minimumRole === null) {
             return;
         }
+
+        abort_if(! $team, 403);
 
         $role = $user->teamRole($team);
 

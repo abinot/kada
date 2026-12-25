@@ -5,11 +5,9 @@ namespace App\Services;
 use App\Models\ImportBatch;
 use App\Models\Project;
 use App\Models\Record;
-use App\Models\Team;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 
 class RecordImporter
 {
@@ -60,16 +58,18 @@ class RecordImporter
             ]);
 
             $count = 0;
+            $projectMap = Project::where('team_id', $project->team_id)
+                ->pluck('id', 'uuid');
 
             foreach ($records as $row) {
                 $uuid = $row['uuid'] ?? null;
 
-                if ($preserveUuids && $uuid && Record::where('uuid', $uuid)->exists()) {
+                if ($preserveUuids && $uuid && Record::withTrashed()->where('uuid', $uuid)->exists()) {
                     $uuid = null;
                 }
 
                 $record = Record::create([
-                    'uuid' => $uuid,
+                    'uuid' => $preserveUuids ? $uuid : null,
                     'title' => $row['title'] ?? null,
                     'note' => $row['note'] ?? null,
                     'import_batch_id' => $batch->id,
@@ -77,7 +77,13 @@ class RecordImporter
                     'created_by' => Auth::id(),
                 ]);
 
-                $project->records()->attach($record->id);
+                $destinationProjectId = $project->id;
+                $rowProjectUuid = $row['_project_uuid'] ?? null;
+                if ($rowProjectUuid && isset($projectMap[$rowProjectUuid])) {
+                    $destinationProjectId = $projectMap[$rowProjectUuid];
+                }
+
+                $record->projects()->syncWithoutDetaching([$destinationProjectId]);
 
                 $data = $row['data'] ?? [];
                 if (! empty($data)) {
@@ -106,14 +112,19 @@ class RecordImporter
         }
 
         return DB::transaction(function () use ($batch) {
-            $records = Record::where('import_batch_id', $batch->id)->get();
+            $recordsQuery = Record::withTrashed()->where('import_batch_id', $batch->id);
+
+            if ($batch->project_id) {
+                $recordsQuery->whereHas('projects', function ($query) use ($batch) {
+                    $query->where('projects.id', $batch->project_id);
+                });
+            }
+
+            $records = $recordsQuery->get();
             $count = 0;
 
             foreach ($records as $record) {
-                // حذف از همه‌ی پروژه‌ها
                 $record->projects()->detach();
-
-                // حذف کامل (چون این رکورد فقط برای این import بوده)
                 $record->forceDelete();
                 $count++;
             }
@@ -140,6 +151,7 @@ class RecordImporter
         if (str_ends_with($name, '.sqlite') || str_ends_with($name, '.sqlite3') || str_ends_with($name, '.db')) {
             return 'sqlite';
         }
+
         return 'json';
     }
 
@@ -183,6 +195,7 @@ class RecordImporter
                 $result[] = $record;
             }
         }
+
         return $result;
     }
 
@@ -195,7 +208,9 @@ class RecordImporter
         while (($line = fgets($handle)) !== false) {
             $lineNo++;
             $line = trim($line);
-            if ($line === '') continue;
+            if ($line === '') {
+                continue;
+            }
 
             $row = json_decode($line, true);
             if (json_last_error() !== JSON_ERROR_NONE) {
@@ -248,14 +263,18 @@ class RecordImporter
         foreach ($records as $row) {
             $uuid = $row['uuid'] ?? null;
             if ($uuid) {
-                if (isset($uuidSet[$uuid])) $duplicateUuids++;
+                if (isset($uuidSet[$uuid])) {
+                    $duplicateUuids++;
+                }
                 $uuidSet[$uuid] = true;
             }
 
             $this->walkKeys($row['data'] ?? [], function ($key, $depth, $hasChildren) use (&$keyStats, &$maxDepth, &$hasNested) {
                 $keyStats[$key] = ($keyStats[$key] ?? 0) + 1;
                 $maxDepth = max($maxDepth, $depth);
-                if ($hasChildren) $hasNested = true;
+                if ($hasChildren) {
+                    $hasNested = true;
+                }
             });
         }
 
@@ -275,7 +294,9 @@ class RecordImporter
     protected function walkKeys(array $data, callable $cb, int $depth = 0): void
     {
         foreach ($data as $key => $value) {
-            if ($key === 'value') continue;
+            if ($key === 'value') {
+                continue;
+            }
 
             $hasChildren = is_array($value);
 

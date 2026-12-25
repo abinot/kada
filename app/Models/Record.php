@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Database\Factories\RecordFactory;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -12,19 +13,17 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Record extends Model
 {
-    /** @use HasFactory<\Database\Factories\RecordFactory> */
+    /** @use HasFactory<RecordFactory> */
     use HasFactory, HasUuids, SoftDeletes;
 
     protected $fillable = [
+        'uuid',
         'title',
         'note',
         'created_by',
-        'import_batch_id', 
-        'import_source'
+        'import_batch_id',
+        'import_source',
     ];
-
-
-
 
     public function uniqueIds(): array
     {
@@ -49,11 +48,19 @@ class Record extends Model
     }
 
     /**
-     * همه‌ی مقادیر (ریشه + فرزندان)
+     * همه‌ی مقادیر عادی رکورد (ریشه + فرزندان) — بدون داده‌ی افزونه‌ها
      */
     public function values(): HasMany
     {
-        return $this->hasMany(RecordValue::class);
+        return $this->hasMany(RecordValue::class)->whereNull('plugin_slug');
+    }
+
+    /**
+     * داده‌های متعلق به یک افزونه در همین جدول مشترک
+     */
+    public function pluginValues(string $pluginSlug): HasMany
+    {
+        return $this->hasMany(RecordValue::class)->where('plugin_slug', $pluginSlug);
     }
 
     /**
@@ -63,12 +70,103 @@ class Record extends Model
     {
         return $this->values()
             ->whereNull('parent_id')
-            ->orderBy('sort_order');
+            ->orderBy('sort_order')
+            ->orderBy('id');
     }
 
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function histories(): HasMany
+    {
+        return $this->hasMany(RecordHistory::class)->orderBy('id');
+    }
+
+    /**
+     * @return array{title: string|null, note: string|null, data: array<string, mixed>}
+     */
+    public function historySnapshot(): array
+    {
+        $this->unsetRelation('values');
+        $this->unsetRelation('rootValues');
+
+        return [
+            'title' => $this->title,
+            'note' => $this->note,
+            'data' => $this->flatData,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $changes
+     */
+    public function logHistory(string $action, array $changes = [], ?User $user = null): ?RecordHistory
+    {
+        if (! $this->exists) {
+            return null;
+        }
+
+        $user ??= auth()->user();
+        $userId = $user?->id;
+
+        if (! $userId && in_array($action, ['created', 'imported'], true)) {
+            $userId = $this->created_by;
+        }
+
+        $userName = $user?->name;
+
+        if (! $userName && $userId) {
+            $userName = User::query()->whereKey($userId)->value('name');
+        }
+
+        return $this->histories()->create([
+            'user_id' => $userId,
+            'user_name' => $userName ?: 'سیستم',
+            'action' => $action,
+            'changes' => $changes,
+            'created_at' => now(),
+        ]);
+    }
+
+    /**
+     * @param  array{title: string|null, note: string|null, data: array<string, mixed>}  $before
+     */
+    public function logChanges(array $before, string $action = 'updated', ?User $user = null): ?RecordHistory
+    {
+        $after = $this->historySnapshot();
+        $changes = [];
+
+        foreach (['title', 'note'] as $field) {
+            $old = $before[$field] ?? null;
+            $new = $after[$field] ?? null;
+
+            if ($old !== $new) {
+                $changes[$field] = ['old' => $old, 'new' => $new];
+            }
+        }
+
+        $beforeData = $before['data'] ?? [];
+        $afterData = $after['data'] ?? [];
+        $keys = array_values(array_unique(array_merge(array_keys($beforeData), array_keys($afterData))));
+
+        foreach ($keys as $key) {
+            $oldExists = array_key_exists($key, $beforeData);
+            $newExists = array_key_exists($key, $afterData);
+            $old = $oldExists ? $beforeData[$key] : null;
+            $new = $newExists ? $afterData[$key] : null;
+
+            if ($oldExists !== $newExists || $old !== $new) {
+                $changes['data.'.$key] = ['old' => $old, 'new' => $new];
+            }
+        }
+
+        if ($changes === []) {
+            return null;
+        }
+
+        return $this->logHistory($action, $changes, $user);
     }
 
     // ---------- API داده ----------
@@ -89,9 +187,38 @@ class Record extends Model
      */
     public function getDataAttribute(): array
     {
-        $roots = $this->relationLoaded('values')
-            ? $this->values->whereNull('parent_id')->sortBy('sort_order')
-            : $this->rootValues()->with('descendants')->get();
+        if ($this->relationLoaded('values')) {
+            $grouped = $this->values
+                ->sortBy(fn (RecordValue $value): array => [$value->sort_order, $value->id])
+                ->groupBy(fn (RecordValue $value): string => $value->parent_id === null ? 'root' : (string) $value->parent_id);
+
+            $build = function (RecordValue $node) use (&$build, $grouped): mixed {
+                $children = $grouped->get((string) $node->id);
+                $value = $node->typedValue();
+
+                if (! $children || $children->isEmpty()) {
+                    return $value;
+                }
+
+                $array = ['value' => $value];
+
+                foreach ($children as $child) {
+                    $array[$child->key] = $build($child);
+                }
+
+                return $array;
+            };
+
+            $result = [];
+
+            foreach ($grouped->get('root', collect()) as $root) {
+                $result[$root->key] = $build($root);
+            }
+
+            return $result;
+        }
+
+        $roots = $this->rootValues()->with('descendants')->get();
 
         return $roots->mapWithKeys(function (RecordValue $root) {
             return [$root->key => $this->nodeToArray($root)];
@@ -143,6 +270,29 @@ class Record extends Model
     }
 
     /**
+     * مقدار ریشه‌ی مشخص با کلید و ترتیب تکرار (برای مقادیر تکراری).
+     */
+    public function rootValueAt(string $key, int $occurrence = 0): ?RecordValue
+    {
+        $occurrence = max(0, $occurrence);
+
+        if ($this->relationLoaded('values')) {
+            $roots = $this->values
+                ->whereNull('parent_id')
+                ->where('key', $key)
+                ->sortBy(fn (RecordValue $value) => [$value->sort_order, $value->id])
+                ->values();
+
+            return $roots->get($occurrence);
+        }
+
+        return $this->rootValues()
+            ->where('key', $key)
+            ->skip($occurrence)
+            ->first();
+    }
+
+    /**
      * ست کردن یک مقدار (بدون ذخیره)
      * استفاده: $record->setValue('name', 'علی')
      *          $record->setValue('name.prefix_name', 'دکتر')
@@ -191,74 +341,109 @@ class Record extends Model
      * استفاده: $record->syncValues(['name' => 'علی', 'age' => 30])
      *          $record->syncValues(['name' => ['value' => 'علی', 'prefix_name' => 'دکتر']])
      */
-public function syncValues(array $data, ?int $parentId = null): void
-{
-    foreach ($data as $key => $value) {
-        // آیا مقدار خالی است؟
-        $isEmpty = $value === null || $value === '' || $value === [];
+    public function syncValues(array $data, ?int $parentId = null): void
+    {
+        foreach ($data as $key => $value) {
+            // آیا مقدار خالی است؟
+            $isEmpty = $value === null || $value === '' || $value === [];
 
-        // اگر آرایه است و مقدار typed نیست (یعنی فرزندان دارد)
-        if (is_array($value) && ! $this->isTypedArray($value)) {
+            // اگر آرایه است و مقدار typed نیست (یعنی فرزندان دارد)
+            if (is_array($value) && ! $this->isTypedArray($value)) {
+                $node = $this->values()
+                    ->where('parent_id', $parentId)
+                    ->where('key', $key)
+                    ->first();
+
+                if (! $node) {
+                    $node = $this->values()->create([
+                        'parent_id' => $parentId,
+                        'key' => $key,
+                        'value_type' => 'string',
+                    ]);
+                }
+
+                // اگر خود مقدار 'value' دارد
+                if (array_key_exists('value', $value)) {
+                    $node->updateValue($value['value']);
+                }
+
+                $children = $value;
+                unset($children['value']);
+
+                // اگر فرزندی نماند و مقدار هم خالی است، کل node را حذف کن
+                if (empty($children) && (! isset($value['value']) || $value['value'] === null || $value['value'] === '')) {
+                    $node->delete();
+
+                    continue;
+                }
+
+                $this->syncValues($children, $node->id);
+
+                continue;
+            }
+
+            // مقدار ساده
+            if ($isEmpty) {
+                // حذف node موجود (اگر هست)
+                $this->values()
+                    ->where('parent_id', $parentId)
+                    ->where('key', $key)
+                    ->delete();
+
+                continue;
+            }
+
+            // مقدار غیرخالی
             $node = $this->values()
                 ->where('parent_id', $parentId)
                 ->where('key', $key)
                 ->first();
 
-            if (! $node) {
-                $node = $this->values()->create([
+            if ($node) {
+                $node->updateValue($value);
+            } else {
+                $this->values()->create([
                     'parent_id' => $parentId,
                     'key' => $key,
-                    'value_type' => 'string',
-                ]);
+                    'value_type' => $this->detectType($value),
+                ])->updateValue($value);
             }
+        }
+    }
 
-            // اگر خود مقدار 'value' دارد
-            if (array_key_exists('value', $value)) {
-                $node->updateValue($value['value']);
-            }
+    /**
+     * ذخیره‌ی ردیف‌های فرم به‌صورت ریشه‌های مستقل
+     * از کلیدهای تکراری با مقدارهای متفاوت پشتیبانی می‌کند.
+     *
+     * @param  array<int, array{key?: string, value?: mixed, type?: string}>  $rows
+     */
+    public function syncRows(array $rows): void
+    {
+        $order = 0;
 
-            $children = $value;
-            unset($children['value']);
+        foreach ($rows as $row) {
+            $key = trim((string) ($row['key'] ?? ''));
+            $value = $row['value'] ?? null;
 
-            // اگر فرزندی نماند و مقدار هم خالی است، کل node را حذف کن
-            if (empty($children) && (! isset($value['value']) || $value['value'] === null || $value['value'] === '')) {
-                $node->delete();
+            if ($key === '' || $value === null || $value === '' || $value === []) {
                 continue;
             }
 
-            $this->syncValues($children, $node->id);
+            $type = (string) ($row['type'] ?? 'auto');
 
-            continue;
-        }
-
-        // مقدار ساده
-        if ($isEmpty) {
-            // حذف node موجود (اگر هست)
-            $this->values()
-                ->where('parent_id', $parentId)
-                ->where('key', $key)
-                ->delete();
-
-            continue;
-        }
-
-        // مقدار غیرخالی
-        $node = $this->values()
-            ->where('parent_id', $parentId)
-            ->where('key', $key)
-            ->first();
-
-        if ($node) {
-            $node->updateValue($value);
-        } else {
-            $this->values()->create([
-                'parent_id' => $parentId,
+            $node = $this->values()->create([
+                'parent_id' => null,
                 'key' => $key,
-                'value_type' => $this->detectType($value),
-            ])->updateValue($value);
+                'value_type' => 'string',
+                'sort_order' => $order++,
+            ]);
+
+            $node->updateValue($value, $type);
         }
+
+        $this->unsetRelation('values');
     }
-}
+
     /**
      * حذف یک مقدار با مسیر
      */
@@ -337,10 +522,24 @@ public function syncValues(array $data, ?int $parentId = null): void
                 $record->created_by = auth()->id();
             }
         });
+
+        static::created(function (Record $record) {
+            $changes = [];
+
+            foreach (['title', 'note'] as $field) {
+                $value = $record->{$field};
+
+                if ($value !== null && $value !== '') {
+                    $changes[$field] = ['old' => null, 'new' => $value];
+                }
+            }
+
+            $record->logHistory($record->import_batch_id ? 'imported' : 'created', $changes);
+        });
     }
 
     public function importBatch(): BelongsTo
-{
-    return $this->belongsTo(ImportBatch::class);
-}
+    {
+        return $this->belongsTo(ImportBatch::class);
+    }
 }

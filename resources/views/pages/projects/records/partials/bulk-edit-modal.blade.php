@@ -31,7 +31,7 @@
                         @else
                             <flux:input
                                 wire:model="bulkEditRows.{{ $i }}.value"
-                                placeholder="مقدار"
+                                placeholder="مقدار (خالی = null)"
                             />
                         @endif
                     </div>

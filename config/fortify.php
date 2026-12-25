@@ -45,9 +45,9 @@ return [
     |
     */
 
-    'username' => 'email',
+    'username' => 'phone',
 
-    'email' => 'email',
+    'email' => 'phone',
 
     /*
     |--------------------------------------------------------------------------
@@ -142,9 +142,6 @@ return [
     |
     */
 
-    'features' => [
-        Features::registration(),
-        Features::resetPasswords(),
-    ],
+    'features' => [],
 
 ];

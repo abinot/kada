@@ -2,6 +2,9 @@
 @import '../../vendor/livewire/flux/dist/flux.css';
 
 @source '../views';
+@source '../../modules/plugins/resources/views';
+@source '../../plugins/framework/resources/views';
+@source '../../plugins/reminder/resources/views';
 @source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
 @source '../../vendor/livewire/flux-pro/stubs/**/*.blade.php';
 @source '../../vendor/livewire/flux/stubs/**/*.blade.php';
@@ -24,16 +27,52 @@
 }
 
 @theme {
-    --color-accent: var(--color-blue-500);
-    --color-accent-content: var(--color-blue-600);
+    --color-accent: var(--color-zinc-900);
+    --color-accent-content: var(--color-zinc-800);
     --color-accent-foreground: var(--color-white);
 }
 
 @layer theme {
     .dark {
-        --color-accent: var(--color-blue-500);
-        --color-accent-content: var(--color-blue-400);
-        --color-accent-foreground: var(--color-white);
+        --color-accent: var(--color-zinc-100);
+        --color-accent-content: var(--color-zinc-200);
+        --color-accent-foreground: var(--color-zinc-900);
+    }
+}
+
+@keyframes welcome-float {
+    0%, 100% { transform: translateY(0) rotate(0deg); }
+    50% { transform: translateY(-8px) rotate(-4deg); }
+}
+
+@keyframes welcome-pop {
+    0% { opacity: 0; transform: scale(.65) translateY(14px); }
+    60% { opacity: 1; transform: scale(1.06) translateY(-4px); }
+    100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes welcome-rise {
+    0% { opacity: 0; transform: translateY(16px); }
+    100% { opacity: 1; transform: translateY(0); }
+}
+
+.welcome-stage {
+    animation: welcome-rise .55s ease-out both;
+}
+
+.welcome-float {
+    animation: welcome-float 3.4s ease-in-out infinite;
+}
+
+.welcome-pop {
+    animation: welcome-pop .8s cubic-bezier(.22, 1.4, .36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .welcome-stage,
+    .welcome-float,
+    .welcome-pop {
+        animation: none;
     }
 }
 

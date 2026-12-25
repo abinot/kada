@@ -4,6 +4,7 @@ namespace App\Rules;
 
 use App\Models\Team;
 use App\Models\TeamInvitation;
+use App\Support\PhoneNumber;
 use Closure;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Translation\PotentiallyTranslatedString;
@@ -22,10 +23,10 @@ class UniqueTeamInvitation implements ValidationRule
      */
     public function validate(string $attribute, mixed $value, Closure $fail): void
     {
-        $email = strtolower($value);
+        $phone = PhoneNumber::normalize(is_string($value) ? $value : null) ?? (string) $value;
 
         $isMember = $this->team->members()
-            ->whereRaw('LOWER(email) = ?', [$email])
+            ->where('users.phone', $phone)
             ->exists();
 
         if ($isMember) {
@@ -35,7 +36,7 @@ class UniqueTeamInvitation implements ValidationRule
         }
 
         $hasPendingInvitation = TeamInvitation::where('team_id', $this->team->id)
-            ->whereRaw('LOWER(email) = ?', [$email])
+            ->where('phone', $phone)
             ->whereNull('accepted_at')
             ->where(function ($query) {
                 $query->whereNull('expires_at')
@@ -44,7 +45,7 @@ class UniqueTeamInvitation implements ValidationRule
             ->exists();
 
         if ($hasPendingInvitation) {
-            $fail(__('An invitation has already been sent to this email address.'));
+            $fail(__('An invitation has already been sent to this phone number.'));
         }
     }
 }

@@ -3,10 +3,11 @@
 namespace Database\Factories;
 
 use App\Models\Record;
+use App\Models\RecordValue;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
- * @extends \Illuminate\Database\Eloquent\Factories\Factory<\App\Models\RecordValue>
+ * @extends Factory<RecordValue>
  */
 class RecordValueFactory extends Factory
 {
@@ -21,6 +22,7 @@ class RecordValueFactory extends Factory
             'value_string' => fake()->word(),
             'sort_order' => 0,
             'kind' => 'field',
+            'plugin_slug' => null,
         ];
     }
 }

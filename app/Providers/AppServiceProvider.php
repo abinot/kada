@@ -2,6 +2,9 @@
 
 namespace App\Providers;
 
+use App\Core\Plugins\PluginAutoloader;
+use App\Core\Plugins\PluginHooks;
+use App\Core\Plugins\PluginRegistry;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
@@ -15,7 +18,9 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->app->singleton(PluginAutoloader::class);
+        $this->app->singleton(PluginRegistry::class);
+        $this->app->singleton(PluginHooks::class);
     }
 
     /**
@@ -23,6 +28,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        $this->app->make(PluginRegistry::class)->registerInstalledAutoloaders();
+        $this->app->make(PluginRegistry::class)->loadPluginRoutes();
         $this->configureDefaults();
     }
 
