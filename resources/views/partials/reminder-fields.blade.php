@@ -1,13 +1,17 @@
 @php
+    if ($this->defaultReminderInterval === null) {
+        return;
+    }
+
     $reminderUsers = $this->reminderRecipients();
     $previewDates = $this->reminderPreviewDates();
     $previewTotal = $this->reminderPreviewTotal();
-    $hasMorePreview = $this->reminderHasMorePreview();
-    $remainingPreview = $this->reminderRemainingPreview();
+    $remainingPreview = max(0, $previewTotal - count($previewDates));
+    $hasMorePreview = $remainingPreview > 0;
     $recipientsSelected = count($this->recipientIds) > 0;
 @endphp
 
-<div class="space-y-4 rounded-xl border border-zinc-200 bg-white dark:border-zinc-700 dark:bg-zinc-900 p-3 sm:p-4">
+<div dir="rtl" class="space-y-4 rounded-xl border border-zinc-200 bg-white dark:border-zinc-700 dark:bg-zinc-900 p-3 sm:p-4">
     <div class="flex flex-wrap items-center gap-2">
         <flux:icon name="bell" class="size-4 text-zinc-500" />
         <flux:heading size="sm">تنظیمات یادآور</flux:heading>
@@ -36,6 +40,20 @@
     @error('dueAt')
         <flux:text class="text-sm text-red-600">{{ $message }}</flux:text>
     @enderror
+
+    <div class="grid gap-3 sm:grid-cols-2">
+        <flux:select label="منطقهٔ زمانی سررسید" wire:model="reminderTimezone" dir="ltr">
+            @foreach (DateTimeZone::listIdentifiers() as $zone)
+                <option wire:key="reminder-zone-{{ $zone }}" value="{{ $zone }}">{{ $zone }}</option>
+            @endforeach
+        </flux:select>
+        <flux:select label="تکرار یادآور" wire:model="recurrence">
+            @foreach (\Plugins\Reminder\ReminderSchedule::FREQUENCIES as $frequency => $label)
+                <option wire:key="reminder-frequency-{{ $frequency }}" value="{{ $frequency }}">{{ $label }}</option>
+            @endforeach
+        </flux:select>
+    </div>
+    <flux:text class="text-xs text-zinc-500">اعلان‌ها برای گیرندگان مجاز فرستاده می‌شوند. روش دریافت را در <a class="underline" href="{{ route('notifications.index') }}" wire:navigate>مرکز اعلان‌ها</a> تنظیم کنید.</flux:text>
 
     <div class="grid gap-3 sm:grid-cols-2">
         <label class="flex items-start gap-2 rounded-lg border border-zinc-200 dark:border-zinc-700 p-3 cursor-pointer {{ $recipientsSelected ? 'opacity-60' : '' }}">
@@ -70,7 +88,7 @@
             </div>
             <div class="grid gap-2 sm:grid-cols-2 max-h-48 overflow-y-auto rounded-lg border border-zinc-200 dark:border-zinc-700 p-2">
                 @foreach ($reminderUsers as $teamUser)
-                    <label class="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer">
+                    <label wire:key="recipient-{{ $teamUser->id }}" class="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer">
                         <input
                             type="checkbox"
                             value="{{ $teamUser->id }}"
@@ -95,7 +113,7 @@
             <input type="checkbox" wire:model.live="preNotifyEnabled" class="mt-0.5 size-4 rounded border-zinc-300" />
             <span class="text-sm">
                 <span class="block font-medium">یادآوری دوره‌ای پیش از سررسید</span>
-                <span class="block text-xs text-zinc-500">در بازه تاریخ، هر چند روز یک‌بار یادآور ساخته و نمایش داده می‌شود.</span>
+                <span class="block text-xs text-zinc-500">در بازهٔ انتخابی، در ساعت سررسید به وقت محلی اعلان می‌فرستیم. روز سررسید فقط یک اعلان دارد.</span>
             </span>
         </label>
 
@@ -153,7 +171,7 @@
                     </div>
                     <div class="flex flex-wrap gap-1.5" data-test="reminder-preview-dates">
                         @foreach ($previewDates as $date)
-                            <flux:badge size="sm" color="zinc">{{ $date }}</flux:badge>
+                            <flux:badge wire:key="preview-{{ $date }}" size="sm" color="zinc">{{ $date }}</flux:badge>
                         @endforeach
                     </div>
                     @if ($hasMorePreview)

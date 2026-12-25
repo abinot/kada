@@ -1,25 +1,29 @@
 <?php
 
 use App\Models\Project;
-use Flux\Flux;
-use Livewire\Attributes\Computed;
+use App\Models\Team;
+use App\Services\ProjectAccess;
 use App\Support\TeamContext;
+use Flux\Flux;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 
 new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
 {
-    public $team;
+    public Team $team;
     public Project $project;
 
     public string $search = '';
 
     public function mount(Project $project): void
     {
-        $this->team = TeamContext::resolve($project ?? null);
-        abort_if(! $this->team, 403);
-        abort_if($project->team_id !== $this->team->id, 404);
+        $team = TeamContext::resolve($project);
+        abort_unless($team, 403);
+        $this->team = $team;
 
         $this->project = $project;
     }
@@ -27,31 +31,48 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
     #[Computed]
     public function trashedCount(): int
     {
-        return \App\Models\Record::onlyTrashed()
-            ->whereHas('projects', fn ($q) => $q->where('projects.id', $this->project->id))
-            ->count();
+        return $this->project->activeRecords()->onlyTrashed()->count();
     }
 
-    public function updatingSearch(): void
+    #[Computed]
+    public function recordCount(): int
     {
-        // فقط برای ریست صفحه در آینده
+        return $this->project->activeRecords()->count();
+    }
+
+    public function hydrate(): void
+    {
+        $this->authorize('view', $this->project);
+    }
+
+    #[Computed]
+    public function recordRights(): array
+    {
+        return app(ProjectAccess::class)->recordRights(auth()->user(), $this->project, $this->records);
+    }
+
+    #[Computed]
+    public function relatedRecords(): Collection
+    {
+        return $this->project->relatedRecords($this->records->flatMap->values);
     }
 
     #[Computed]
     public function columns(): array
     {
-        return $this->project->keyFrequency(6);
+        return $this->project->columnDefinitions(6);
     }
 
     #[Computed]
-    public function records()
+    public function records(): Collection
     {
-        $query = $this->project->records()->with('values');
+        $query = $this->project->activeRecords()->with('values');
 
         if ($this->search !== '') {
             $search = '%'.$this->search.'%';
             $query->where(function ($q) use ($search) {
                 $q->where('records.title', 'like', $search)
+                    ->orWhere('records.note', 'like', $search)
                     ->orWhereHas('values', function ($q) use ($search) {
                         $q->where('value_string', 'like', $search)
                             ->orWhere('value_text', 'like', $search);
@@ -59,14 +80,17 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
             });
         }
 
-        return $query->orderByDesc('records.updated_at')->limit(10)->get();
+        return $query->orderByDesc('records.updated_at')->orderByDesc('records.id')->limit(10)->get();
     }
 
     public function deleteRecord(int $recordId): void
     {
-        $record = $this->project->records()->whereKey($recordId)->firstOrFail();
-
-        $record->delete();
+        DB::transaction(function () use ($recordId): void {
+            $record = $this->project->activeRecords()->whereKey($recordId)->lockForUpdate()->firstOrFail();
+            $this->authorize('deleteRecord', [$this->project, $record]);
+            $record->logHistory('deleted');
+            $record->delete();
+        });
 
         unset($this->records);
         Flux::toast(variant: 'success', text: 'رکورد به سطل آشغال رفت.');
@@ -74,6 +98,7 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
 
     public function deleteProject(): void
     {
+        $this->authorize('delete', $this->project);
         $this->project->delete();
 
         $this->redirectRoute('khoneh', [
@@ -92,6 +117,7 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
         </div>
 
         <div class="flex gap-2 flex-wrap">
+            @can('update', $project)
             <flux:button
                 :href="route('projects.edit', ['current_team' => $team, 'project' => $project])"
                 variant="outline"
@@ -107,7 +133,9 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
                     آرشیو پروژه
                 </flux:button>
             </flux:modal.trigger>
+            @endcan
 
+            @can('createRecord', $project)
             <flux:button
                 :href="route('projects.records.create', ['current_team' => $team, 'project' => $project])"
                 variant="outline"
@@ -130,7 +158,8 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
                 </flux:button>
             @endif
 
-            @if (\Illuminate\Support\Facades\Route::has('framework.templates'))
+            @endcan
+            @if (auth()->user()->can('protectRecords', $project) && \Illuminate\Support\Facades\Route::has('framework.templates'))
                 <flux:button
                     :href="route('framework.templates', ['current_team' => $team])"
                     variant="outline"
@@ -144,6 +173,7 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
         </div>
     </div>
 
+    @can('delete', $project)
     <flux:modal name="delete-project-modal" class="max-w-sm">
         <div class="space-y-4">
             <flux:heading size="lg">آرشیو پروژه</flux:heading>
@@ -156,12 +186,13 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
             </div>
         </div>
     </flux:modal>
+    @endcan
 
     {{-- آمار کوچک --}}
     <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 md:gap-4">
         <flux:card>
             <flux:text class="text-sm text-neutral-500">کل رکوردها</flux:text>
-            <flux:heading size="lg" class="mt-1">{{ $project->records()->count() }}</flux:heading>
+            <flux:heading size="lg" class="mt-1">{{ $this->recordCount }}</flux:heading>
         </flux:card>
 
         <flux:card>
@@ -170,7 +201,7 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
         </flux:card>
 
         <flux:card>
-            <flux:text class="text-sm text-neutral-500">کلیدهای یکتا</flux:text>
+            <flux:text class="text-sm text-neutral-500">ستون‌های پیش‌نمایش</flux:text>
             <flux:heading size="lg" class="mt-1">{{ count($this->columns) }}</flux:heading>
         </flux:card>
 
@@ -205,14 +236,19 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
                     icon="arrow-left"
                     wire:navigate
                 >
-                    باز کردن همه رکوردها ({{ $project->records()->count() }})
+                    باز کردن همه رکوردها ({{ $this->recordCount }})
                 </flux:button>
             </div>
         </div>
 
         @if ($this->records->isEmpty())
             <div class="text-center py-12">
+                @if ($search !== '')
+                    <flux:text>رکوردی با این عبارت پیدا نشد.</flux:text>
+                    <flux:button class="mt-4" wire:click="$set('search', '')" size="sm">پاک کردن جست‌وجو</flux:button>
+                @else
                 <flux:text>هنوز رکوردی ثبت نشده است.</flux:text>
+                @can('createRecord', $project)
                 <div class="mt-4">
                     <flux:button
                         :href="route('projects.records.create', ['current_team' => $team, 'project' => $project])"
@@ -222,6 +258,8 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
                         اولین رکورد را بساز
                     </flux:button>
                 </div>
+                @endcan
+                @endif
             </div>
         @else
             <div class="overflow-x-auto" dir="rtl">
@@ -229,8 +267,8 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
                 <flux:table.columns>
                     <flux:table.column>عنوان</flux:table.column>
 
-                    @foreach ($this->columns as $key => $count)
-                        <flux:table.column>{{ $key }}</flux:table.column>
+                    @foreach ($this->columns as $column)
+                        <flux:table.column>{{ $column['key'] }}<span class="block text-xs text-zinc-500" dir="ltr">{{ $column['short'] }}</span></flux:table.column>
                     @endforeach
 
                     <flux:table.column />
@@ -253,23 +291,11 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
                                 </a>
                             </flux:table.cell>
 
-                            @foreach ($this->columns as $key => $count)
+                            @foreach ($this->columns as $column)
                                 <flux:table.cell>
-                                    @php $value = $record->getValue($key); @endphp
-
-                                    @if (is_null($value) || $value === '')
-                                        <span class="text-neutral-400">—</span>
-                                    @elseif (is_bool($value))
-                                        @if ($value)
-                                            <flux:badge color="green" size="sm">بله</flux:badge>
-                                        @else
-                                            <flux:badge color="zinc" size="sm">خیر</flux:badge>
-                                        @endif
-                                    @elseif ($value instanceof \DateTimeInterface)
-                                        {{ $value->toDateString() }}
-                                    @else
-                                        <span class="line-clamp-1">{{ $value }}</span>
-                                    @endif
+                                    <div class="max-w-xs truncate">
+                                        @include('pages.projects.records.partials.field-value', ['field' => $record->rootValueAt($column['key'], $column['occurrence'])])
+                                    </div>
                                 </flux:table.cell>
                             @endforeach
 
@@ -284,8 +310,10 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
                                         variant="ghost"
                                         size="sm"
                                         icon="eye"
+                                        aria-label="نمایش رکورد"
                                         wire:navigate
                                     />
+                                    @if ($this->recordRights[$record->id]['edit'] ?? false)
                                     <flux:button
                                         :href="route('projects.records.edit', [
                                             'current_team' => $team,
@@ -295,18 +323,24 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
                                         variant="ghost"
                                         size="sm"
                                         icon="pencil"
+                                        aria-label="ویرایش رکورد"
                                         wire:navigate
                                     />
+                                    @endif
+                                    @if ($this->recordRights[$record->id]['delete'] ?? false)
                                     <flux:modal.trigger :name="'delete-record-'.$record->id">
                                         <flux:button
                                             variant="ghost"
                                             size="sm"
                                             icon="trash"
+                                            aria-label="حذف رکورد"
                                             class="text-red-600 hover:text-red-700"
                                         />
                                     </flux:modal.trigger>
+                                    @endif
                                 </div>
 
+                                @if ($this->recordRights[$record->id]['delete'] ?? false)
                                 <flux:modal :name="'delete-record-'.$record->id" class="max-w-md">
                                     <div class="space-y-6">
                                         <div>
@@ -328,6 +362,7 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
                                         </div>
                                     </div>
                                 </flux:modal>
+                                @endif
                             </flux:table.cell>
                         </flux:table.row>
                     @endforeach
@@ -335,6 +370,5 @@ new #[Layout('layouts.app')] #[Title('پروژه')] class extends Component
             </flux:table>
             </div>
         @endif
-               
     </flux:card>
 </div>

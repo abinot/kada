@@ -3,22 +3,22 @@
     $user = auth()->user();
     $isDashboard = $team === null;
 
-    $pluginTeam = $team;
-    if (! $pluginTeam && $user) {
-        $pluginTeam = $user->teams()->orderBy('name')->get()->first(function ($candidate) use ($user): bool {
-            $role = $user->teamRole($candidate);
-
-            return $role && $role->isAtLeast(\App\Enums\TeamRole::Admin);
-        });
-    }
+    $pluginTeam = $user->teams()->wherePivotIn('role', ['owner', 'admin'])
+        ->when($team, fn ($query) => $query->where('teams.id', $team->id))->orderBy('name')->first();
 @endphp
 
 <x-layouts::app :title="$isDashboard ? __('میزکارهای من') : ('خانه تیم '.$team->name)">
     <livewire:pages::teams.pending-invitations-modal />
 
     <div class="flex h-full w-full flex-1 flex-col gap-4 p-3 sm:p-4">
+        @if ($isDashboard)
+            @include('partials.workspace-tour')
+        @endif
         @if ($pluginTeam && \Illuminate\Support\Facades\Route::has('plugins.manager'))
             <div class="flex flex-wrap items-center justify-end gap-2">
+                @if ($team)
+                    <flux:button :href="route('backups.index', ['current_team' => $team])" size="sm" wire:navigate>پشتیبان‌گیری و بازیابی</flux:button>
+                @endif
                 <flux:button
                     :href="route('plugins.manager', ['current_team' => $pluginTeam])"
                     variant="outline"
@@ -40,7 +40,6 @@
                 <livewire:reminder.dashboard />
             @endif
 
-            <x-plugin-hook name="dashboard.sections" :context="['team' => $team]" />
         @else
             <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900">
                 <div>
@@ -48,7 +47,7 @@
                     <flux:heading size="lg">{{ $team->name }}</flux:heading>
                 </div>
                 <flux:button
-                    :href="route('khoneh')"
+                    :href="route('khoneh.dashboard')"
                     variant="ghost"
                     icon="arrow-right"
                     size="sm"
@@ -62,5 +61,6 @@
                 <livewire:khoneh.projects-list :team="$team" :key="'projects-'.$team->uuid" />
             </div>
         @endif
+        <x-plugin-hook name="dashboard.sections" :context="['team' => $team]" />
     </div>
 </x-layouts::app>

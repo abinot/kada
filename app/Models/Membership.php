@@ -13,12 +13,13 @@ use Illuminate\Support\Carbon;
  * @property int $team_id
  * @property int $user_id
  * @property TeamRole $role
+ * @property array{label?: string, create_projects?: bool, default?: list<string>, projects?: array<int, list<string>>}|null $project_access
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  * @property-read Team $team
  * @property-read User $user
  */
-#[Fillable(['team_id', 'user_id', 'role'])]
+#[Fillable(['team_id', 'user_id', 'role', 'project_access'])]
 class Membership extends Pivot
 {
     /**
@@ -64,6 +65,7 @@ class Membership extends Pivot
     {
         return [
             'role' => TeamRole::class,
+            'project_access' => 'array',
         ];
     }
 }

@@ -7,6 +7,7 @@
             </flux:subheading>
         </div>
 
+        <flux:error name="formula" />
         <div class="space-y-2 max-h-96 overflow-y-auto">
             @foreach ($bulkEditRows as $i => $row)
                 <div class="grid grid-cols-12 gap-2 items-start" wire:key="bulk-{{ $i }}">
@@ -23,17 +24,23 @@
                             <flux:select.option value="integer">عدد</flux:select.option>
                             <flux:select.option value="decimal">اعشاری</flux:select.option>
                             <flux:select.option value="boolean">بله/خیر</flux:select.option>
+                            <flux:select.option value="date">تاریخ</flux:select.option>
+                            <flux:select.option value="datetime">تاریخ و ساعت</flux:select.option>
                         </flux:select>
                     </div>
                     <div class="col-span-4">
                         @if ($row['type'] === 'boolean')
                             <flux:switch wire:model="bulkEditRows.{{ $i }}.value" />
+                        @elseif (in_array($row['type'], ['date', 'datetime'], true))
+                            <flux:input wire:model="bulkEditRows.{{ $i }}.value" type="{{ $row['type'] === 'date' ? 'date' : 'datetime-local' }}" />
                         @else
                             <flux:input
                                 wire:model="bulkEditRows.{{ $i }}.value"
                                 placeholder="مقدار (خالی = null)"
                             />
                         @endif
+                        <flux:error name="bulkEditRows.{{ $i }}.value" />
+                        <flux:error name="bulkEditRows.{{ $i }}.key" />
                     </div>
                     <div class="col-span-1">
                         <flux:button

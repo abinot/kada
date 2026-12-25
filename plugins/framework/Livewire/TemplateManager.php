@@ -2,19 +2,21 @@
 
 namespace Plugins\Framework\Livewire;
 
+use App\Core\Plugins\PluginManager;
 use App\Enums\PluginScope;
 use App\Models\Team;
 use App\Support\TeamContext;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 use Plugins\Framework\Concerns\EnsuresTeamFramework;
 use Plugins\Framework\FrameworkService;
-use RuntimeException;
 use Throwable;
 
 #[Layout('layouts.app')]
@@ -23,8 +25,15 @@ class TemplateManager extends Component
 {
     use EnsuresTeamFramework;
 
+    public const FIELD_LABELS = [
+        'string' => 'متن کوتاه', 'text' => 'متن بلند', 'integer' => 'عدد صحیح', 'decimal' => 'عدد اعشاری',
+        'boolean' => 'بله/خیر', 'date' => 'تاریخ', 'datetime' => 'تاریخ و زمان', 'json' => 'JSON',
+    ];
+
+    #[Locked]
     public ?Team $team = null;
 
+    #[Locked]
     public string $accessError = '';
 
     public string $formError = '';
@@ -32,8 +41,10 @@ class TemplateManager extends Component
     /**
      * @var array<int, array<string, mixed>>
      */
+    #[Locked]
     public array $templates = [];
 
+    #[Locked]
     public ?int $editingId = null;
 
     public string $name = '';
@@ -47,6 +58,14 @@ class TemplateManager extends Component
      */
     public array $fields = [];
 
+    /** @var list<string> */
+    public array $statuses = [];
+
+    public string $initialStatus = '';
+
+    /** @var array<int, list<string>> */
+    public array $transitions = [];
+
     public bool $reminderEnabled = false;
 
     public string $reminderDueField = '';
@@ -59,8 +78,15 @@ class TemplateManager extends Component
 
     public bool $reminderShowMe = true;
 
+    /** @var list<string> */
+    public array $reminderStatuses = [];
+
+    /** @var list<array<string, mixed>> */
+    public array $additionalReminders = [];
+
     public bool $showDeleteModal = false;
 
+    #[Locked]
     public ?int $deletingId = null;
 
     public function mount(): void
@@ -76,7 +102,12 @@ class TemplateManager extends Component
         $this->loadTemplates();
     }
 
-    public function loadTemplates(): void
+    public function hydrate(): void
+    {
+        Gate::authorize('view', $this->team);
+    }
+
+    private function loadTemplates(): void
     {
         if (! $this->team || $this->accessError !== '') {
             $this->templates = [];
@@ -100,6 +131,53 @@ class TemplateManager extends Component
         $this->fields[] = $this->emptyField();
     }
 
+    public function addStatus(): void
+    {
+        $this->statuses[] = '';
+        $this->transitions[] = [];
+    }
+
+    public function removeStatus(int $index): void
+    {
+        $removed = $this->statuses[$index] ?? null;
+        if ($removed === null) {
+            return;
+        }
+        array_splice($this->statuses, $index, 1);
+        array_splice($this->transitions, $index, 1);
+        if ($removed === $this->initialStatus) {
+            $this->initialStatus = '';
+        }
+        $this->updatedStatuses();
+    }
+
+    public function updatedStatuses(): void
+    {
+        if (! in_array($this->initialStatus, $this->statuses, true)) {
+            $this->initialStatus = '';
+        }
+        $this->transitions = array_map(fn (array $targets): array => array_values(array_intersect($targets, $this->statuses)), $this->transitions);
+        $this->reminderStatuses = array_values(array_intersect($this->reminderStatuses, $this->statuses));
+        foreach ($this->additionalReminders as $index => $reminder) {
+            $this->additionalReminders[$index]['statuses'] = array_values(array_intersect($reminder['statuses'] ?? [], $this->statuses));
+        }
+    }
+
+    public function addReminder(): void
+    {
+        $defaults = $this->teamDefaults();
+        $this->additionalReminders[] = [
+            'due_field' => '', 'days_before' => $defaults['days_before'], 'interval_days' => $defaults['interval_days'], 'message' => '', 'statuses' => [],
+        ];
+    }
+
+    public function removeReminder(int $index): void
+    {
+        if (isset($this->additionalReminders[$index])) {
+            array_splice($this->additionalReminders, $index, 1);
+        }
+    }
+
     public function removeField(int $index): void
     {
         unset($this->fields[$index]);
@@ -110,24 +188,44 @@ class TemplateManager extends Component
         }
     }
 
+    /** @return array{default_mode: string, days_before: int, interval_days: int} */
+    private function teamDefaults(): array
+    {
+        $settings = $this->accessError === ''
+            ? app(PluginManager::class)->activationFor('framework', PluginScope::Team, $this->team->id)?->settings : [];
+
+        return [
+            'default_mode' => ($settings['default_mode'] ?? '') === 'strict' ? 'strict' : 'loose',
+            'days_before' => min(365, max(0, (int) ($settings['days_before'] ?? 7))),
+            'interval_days' => min(365, max(1, (int) ($settings['interval_days'] ?? 1))),
+        ];
+    }
+
     public function resetForm(): void
     {
+        $defaults = $this->teamDefaults();
         $this->editingId = null;
         $this->name = '';
         $this->description = '';
-        $this->mode = 'loose';
+        $this->mode = $defaults['default_mode'];
         $this->formError = '';
         $this->fields = [$this->emptyField()];
+        $this->statuses = [];
+        $this->initialStatus = '';
+        $this->transitions = [];
         $this->reminderEnabled = false;
         $this->reminderDueField = '';
-        $this->reminderDaysBefore = 7;
-        $this->reminderIntervalDays = 1;
+        $this->reminderDaysBefore = $defaults['days_before'];
+        $this->reminderIntervalDays = $defaults['interval_days'];
         $this->reminderMessage = '';
         $this->reminderShowMe = true;
+        $this->reminderStatuses = [];
+        $this->additionalReminders = [];
     }
 
     public function edit(int $id): void
     {
+        Gate::authorize('update', $this->team);
         $template = $this->findTemplate($id);
 
         if (! $template || ! $this->isManagedTemplate($template)) {
@@ -140,6 +238,9 @@ class TemplateManager extends Component
         $this->mode = (string) ($template['mode'] ?? 'loose');
         $this->formError = '';
         $this->fields = [];
+        $this->statuses = $template['workflow']['statuses'];
+        $this->initialStatus = $template['workflow']['initial'] ?? '';
+        $this->transitions = array_map(fn (string $status): array => array_values($template['workflow']['transitions'][$status] ?? []), $this->statuses);
 
         foreach ($template['fields'] ?? [] as $field) {
             $this->fields[] = [
@@ -152,10 +253,12 @@ class TemplateManager extends Component
                     fn (mixed $value): string => is_bool($value) ? ($value ? 'true' : 'false') : (string) $value,
                     $field['allowed'] ?? [],
                 )),
-                'min' => $field['min'] === null ? '' : (string) $field['min'],
-                'max' => $field['max'] === null ? '' : (string) $field['max'],
+                'min' => in_array($field['type'], ['string', 'text'], true) ? '' : (string) $field['min'],
+                'max' => in_array($field['type'], ['string', 'text'], true) ? '' : (string) $field['max'],
                 'min_length' => $field['min_length'] === null ? '' : (string) $field['min_length'],
                 'max_length' => $field['max_length'] === null ? '' : (string) $field['max_length'],
+                'visible_if' => $field['visible_if'] ?? $this->emptyField()['visible_if'],
+                'required_if' => $field['required_if'] ?? $this->emptyField()['required_if'],
             ];
         }
 
@@ -170,10 +273,15 @@ class TemplateManager extends Component
         $this->reminderIntervalDays = max(1, (int) ($reminder['interval_days'] ?? 1));
         $this->reminderMessage = (string) ($reminder['message'] ?? '');
         $this->reminderShowMe = (bool) ($reminder['show_me'] ?? true);
+        $this->reminderStatuses = $reminder['statuses'] ?? [];
+        $this->additionalReminders = [];
+        foreach (array_slice($template['reminders'], 1) as $config) {
+            $this->additionalReminders[] = $config + ['statuses' => []];
+        }
     }
 
     /**
-     * @return array<int, string>
+     * @return array<string, string>
      */
     public function reminderDueFieldOptions(): array
     {
@@ -197,29 +305,16 @@ class TemplateManager extends Component
 
     public function save(): void
     {
+        Gate::authorize('update', $this->team);
         if (! $this->team || $this->accessError !== '') {
             return;
         }
 
         $this->formError = '';
 
-        $definition = [
-            'name' => trim($this->name),
-            'description' => trim($this->description) ?: null,
-            'mode' => $this->mode,
-            'fields' => $this->buildFieldsPayload(),
-            'reminder' => [
-                'enabled' => $this->reminderEnabled,
-                'due_field' => trim($this->reminderDueField) ?: null,
-                'days_before' => $this->reminderDaysBefore,
-                'interval_days' => $this->reminderIntervalDays,
-                'message' => trim($this->reminderMessage) ?: null,
-                'show_me' => $this->reminderShowMe,
-            ],
-        ];
-
         try {
             $service = app(FrameworkService::class);
+            $definition = $this->definition();
 
             if ($this->editingId !== null) {
                 $service->updateTemplate(
@@ -238,15 +333,53 @@ class TemplateManager extends Component
             $this->loadTemplates();
         } catch (ValidationException $exception) {
             $this->formError = collect($exception->errors())->flatten()->first() ?? 'اطلاعات چهارچوب معتبر نیست.';
-        } catch (InvalidArgumentException|RuntimeException $exception) {
+        } catch (InvalidArgumentException $exception) {
             $this->formError = $exception->getMessage();
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
+            report($exception);
             $this->formError = 'ذخیره چهارچوب انجام نشد.';
         }
     }
 
+    /** @return array<string, mixed> */
+    private function definition(): array
+    {
+        $transitions = [];
+        foreach ($this->statuses as $index => $status) {
+            $transitions[trim($status)] = $this->transitions[$index] ?? [];
+        }
+        $reminders = [[
+            'enabled' => $this->reminderEnabled,
+            'due_field' => trim($this->reminderDueField) ?: null,
+            'days_before' => $this->reminderDaysBefore,
+            'interval_days' => $this->reminderIntervalDays,
+            'message' => trim($this->reminderMessage),
+            'show_me' => $this->reminderShowMe,
+            'statuses' => $this->reminderStatuses,
+        ]];
+        if ($this->reminderEnabled) {
+            foreach ($this->additionalReminders as $config) {
+                $reminders[] = ['enabled' => true] + $config;
+            }
+        }
+
+        return [
+            'name' => trim($this->name),
+            'description' => trim($this->description) ?: null,
+            'mode' => $this->mode,
+            'fields' => $this->buildFieldsPayload(),
+            'workflow' => [
+                'statuses' => $this->statuses,
+                'initial' => $this->initialStatus === '' ? null : $this->initialStatus,
+                'transitions' => $transitions,
+            ],
+            'reminders' => $reminders,
+        ];
+    }
+
     public function confirmDelete(int $id): void
     {
+        Gate::authorize('update', $this->team);
         $template = $this->findTemplate($id);
 
         if (! $template || ! $this->isManagedTemplate($template)) {
@@ -259,6 +392,7 @@ class TemplateManager extends Component
 
     public function deleteTemplate(): void
     {
+        Gate::authorize('update', $this->team);
         $this->showDeleteModal = false;
 
         if (! $this->team || $this->deletingId === null) {
@@ -279,15 +413,19 @@ class TemplateManager extends Component
         }
     }
 
+    /** @param  array<string, mixed>  $template */
     public function isManagedTemplate(array $template): bool
     {
         return ($template['scope_type'] ?? null) === PluginScope::Team->value
-            && (string) ($template['scope_id'] ?? '') === (string) ($this->team?->id ?? '');
+            && (string) ($template['scope_id'] ?? '') === (string) ($this->team->id ?? '');
     }
 
     public function render(): View
     {
-        return view()->file(dirname(__DIR__).'/resources/views/livewire/template-manager.blade.php');
+        return view()->file(dirname(__DIR__).'/resources/views/livewire/template-manager.blade.php', [
+            'canManage' => Gate::allows('update', $this->team),
+            'fieldLabels' => self::FIELD_LABELS,
+        ]);
     }
 
     /**
@@ -306,6 +444,8 @@ class TemplateManager extends Component
             'max' => '',
             'min_length' => '',
             'max_length' => '',
+            'visible_if' => ['field' => '', 'operator' => 'equals', 'value' => ''],
+            'required_if' => ['field' => '', 'operator' => 'equals', 'value' => ''],
         ];
     }
 
@@ -331,7 +471,7 @@ class TemplateManager extends Component
                     $item = trim($item);
 
                     if ($item !== '') {
-                        $allowed[] = match (strtolower($item)) {
+                        $allowed[] = match (($field['type'] ?? '') === 'boolean' ? strtolower($item) : null) {
                             'true' => true,
                             'false' => false,
                             default => $item,
@@ -345,12 +485,14 @@ class TemplateManager extends Component
                 'label' => trim((string) ($field['label'] ?? '')),
                 'type' => (string) ($field['type'] ?? 'string'),
                 'required' => (bool) ($field['required'] ?? false),
-                'pattern' => trim((string) ($field['pattern'] ?? '')) ?: null,
+                'pattern' => trim((string) ($field['pattern'] ?? '')),
                 'allowed' => $allowed,
                 'min' => $this->nullableNumber($field['min'] ?? ''),
                 'max' => $this->nullableNumber($field['max'] ?? ''),
                 'min_length' => $this->nullableInt($field['min_length'] ?? ''),
                 'max_length' => $this->nullableInt($field['max_length'] ?? ''),
+                'visible_if' => ! empty($field['visible_if']['field']) ? $field['visible_if'] : null,
+                'required_if' => ! ($field['required'] ?? false) && ! empty($field['required_if']['field']) ? $field['required_if'] : null,
             ];
         }
 

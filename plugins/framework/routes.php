@@ -1,11 +1,14 @@
 <?php
 
+use App\Core\Plugins\PluginHooks;
 use App\Http\Middleware\EnsureTeamMembership;
 use Illuminate\Support\Facades\Route;
 use Livewire\Livewire;
 use Plugins\Framework\Livewire\RecordForm;
 use Plugins\Framework\Livewire\TemplateManager;
+use Plugins\Framework\Main;
 
+app(Main::class)->register(app(PluginHooks::class));
 Livewire::component('framework.templates', TemplateManager::class);
 Livewire::component('framework.record-form', RecordForm::class);
 

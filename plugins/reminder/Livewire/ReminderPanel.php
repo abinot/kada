@@ -8,7 +8,9 @@ use App\Models\Team;
 use App\Support\TeamContext;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
+use Illuminate\Support\Facades\Gate;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 use Plugins\Reminder\Concerns\HandlesReminderForm;
@@ -27,6 +29,7 @@ class ReminderPanel extends Component
 
     public Record $record;
 
+    #[Locked]
     public string $accessError = '';
 
     public string $formError = '';
@@ -37,8 +40,9 @@ class ReminderPanel extends Component
 
         abort_if(! $team, 403);
         abort_if($project->team_id !== $team->id, 404);
+        Gate::authorize('view', $project);
         abort_unless(
-            $project->records()->where('records.id', $record->id)->exists(),
+            $project->activeRecords()->where('records.id', $record->id)->exists(),
             404
         );
 
@@ -46,86 +50,66 @@ class ReminderPanel extends Component
         $this->project = $project;
         $this->record = $record;
 
-        $this->ensureAccess();
+        if (! Gate::allows('updateRecord', [$project, $record])) {
+            $this->accessError = 'دسترسی ویرایش یادآور برای این رکورد ندارید.';
 
-        if ($this->accessError === '') {
-            $this->loadReminderIntoForm($record);
+            return;
+        }
+        try {
+            $this->ensureReminderAccessFor($record);
+            $this->reminder = app(ReminderService::class)->getReminder($record, $project);
+            $this->fillReminderForm($this->reminder);
+        } catch (Throwable) {
+            $this->accessError = 'یادآور این رکورد در این پروژه در دسترس نیست.';
         }
     }
 
     public function save(): void
     {
-        $this->formError = '';
-
-        if ($this->accessError !== '') {
-            return;
-        }
-
+        $this->authorizeWrite();
         $this->validateReminderFields();
 
-        try {
-            $this->reminder = app(ReminderService::class)->schedule(
-                $this->record,
-                trim($this->message),
-                $this->dueAt,
-                $this->reminderOptions(),
-            );
-            $this->formError = '';
-            Flux::toast(variant: 'success', text: 'یادآور ذخیره شد.');
-        } catch (Throwable $exception) {
-            $this->formError = $exception->getMessage();
-            Flux::toast(variant: 'danger', text: 'ذخیره یادآور انجام نشد.');
+        if ($this->wantsReminder() || ($this->reminder['status'] ?? null) === 'done') {
+            $this->persistReminderFor($this->record);
         }
+        Flux::toast(variant: 'success', text: 'یادآور ذخیره شد.');
     }
 
-    public function complete(): void
+    public function complete(ReminderService $service): void
     {
-        if ($this->accessError !== '') {
-            return;
-        }
-
-        try {
-            $this->reminder = app(ReminderService::class)->complete($this->record);
-            $this->formError = '';
-            Flux::toast(variant: 'success', text: 'یادآور انجام‌شده شد.');
-        } catch (Throwable $exception) {
-            $this->formError = $exception->getMessage();
-        }
+        $this->authorizeWrite();
+        $this->reminder = $service->complete($this->record, $this->project);
+        $this->fillReminderForm($this->reminder);
+        Flux::toast(variant: 'success', text: 'یادآور انجام شد.');
     }
 
-    public function clear(): void
+    public function snooze(int $minutes, ReminderService $service): void
     {
-        if ($this->accessError !== '') {
-            return;
-        }
+        $this->authorizeWrite();
+        $this->reminder = $service->snooze($this->record, $minutes, $this->project);
+        $this->fillReminderForm($this->reminder);
+        Flux::toast(variant: 'success', text: 'یادآور به تعویق افتاد.');
+    }
 
-        try {
-            app(ReminderService::class)->clear($this->record);
-            $this->resetReminderForm();
-            $this->formError = '';
-            Flux::toast(variant: 'success', text: 'یادآور حذف شد.');
-        } catch (Throwable $exception) {
-            $this->formError = $exception->getMessage();
-        }
+    public function clear(ReminderService $service): void
+    {
+        $this->authorizeWrite();
+        $service->clear($this->record, $this->project);
+        $this->resetReminderForm();
+        Flux::toast(variant: 'success', text: 'یادآور حذف شد.');
     }
 
     public function render(): View
     {
+        Gate::authorize('view', $this->project);
+
         return view()->file(dirname(__DIR__).'/resources/views/livewire/reminder-panel.blade.php');
     }
 
-    private function ensureAccess(): void
+    private function authorizeWrite(): void
     {
-        if (! $this->team || ! $this->record) {
-            $this->accessError = 'دسترسی یادآور ممکن نیست.';
-
-            return;
-        }
-
-        try {
-            $this->ensureReminderAccessFor($this->record);
-        } catch (Throwable) {
-            $this->accessError = 'افزونه یادآور روی این نصب در دسترس نیست.';
-        }
+        Gate::authorize('view', $this->project);
+        Gate::authorize('updateRecord', [$this->project, $this->record]);
+        abort_if($this->accessError !== '', 403);
     }
 }

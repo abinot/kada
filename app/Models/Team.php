@@ -25,6 +25,7 @@ use Illuminate\Support\Carbon;
  * @property-read Collection<int, TeamInvitation> $invitations
  * @property-read Collection<int, Membership> $memberships
  * @property-read Collection<int, User> $members
+ * @property-read Collection<int, Project> $projects
  */
 #[Fillable(['name', 'is_personal'])]
 class Team extends Model
@@ -32,6 +33,7 @@ class Team extends Model
     /** @use HasFactory<TeamFactory> */
     use HasFactory, HasUuids, SoftDeletes;
 
+    /** @return list<string> */
     public function uniqueIds(): array
     {
         return ['uuid'];
@@ -83,8 +85,9 @@ class Team extends Model
         ];
     }
 
+    /** @return HasMany<Project, $this> */
     public function projects(): HasMany
-{
-    return $this->hasMany(Project::class);
-}
+    {
+        return $this->hasMany(Project::class);
+    }
 }

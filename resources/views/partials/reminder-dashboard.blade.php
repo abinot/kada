@@ -1,4 +1,4 @@
-<div class="w-full">
+<div dir="rtl" class="w-full" wire:poll.60s.visible>
     @if ($items !== [])
         <section class="rounded-xl border border-zinc-200 bg-white dark:border-zinc-700 dark:bg-zinc-900 p-4 sm:p-5 space-y-4" data-test="reminder-dashboard">
             <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -13,7 +13,8 @@
             <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 @foreach ($items as $item)
                     <a
-                        href="{{ $item['href'] }}"
+                        wire:key="reminder-{{ $item['record']->id }}"
+                        href="{{ route('projects.records.show', ['current_team' => $item['project']->team, 'project' => $item['project'], 'record' => $item['record']]) }}"
                         wire:navigate
                         class="block rounded-lg border border-zinc-200 dark:border-zinc-700 p-3 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition"
                     >
@@ -25,11 +26,14 @@
                             {{ $item['message'] ?: 'یادآوری سررسید' }}
                         </flux:text>
                         <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
-                            <flux:badge size="sm" color="zinc">{{ $item['team']->name }}</flux:badge>
+                            <flux:badge size="sm" color="zinc">{{ $item['project']->team->name }}</flux:badge>
                             <span>{{ $item['project']->name }}</span>
+                            @if ($item['recurrence'] !== 'none')
+                                <span>{{ \Plugins\Reminder\ReminderSchedule::FREQUENCIES[$item['recurrence']] }}</span>
+                            @endif
                             @if ($item['due_at'] instanceof \DateTimeInterface)
                                 <span class="ms-auto font-medium text-amber-600 dark:text-amber-400">
-                                    {{ $item['due_at']->format('Y-m-d H:i') }}
+                                    <bdi>{{ $item['due_at']->format('Y-m-d H:i') }} {{ $item['timezone'] }}</bdi>
                                 </span>
                             @endif
                         </div>

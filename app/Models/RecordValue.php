@@ -2,12 +2,16 @@
 
 namespace App\Models;
 
+use App\Services\RecordFields;
+use App\Services\RecordFormula;
 use Database\Factories\RecordValueFactory;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
 
 class RecordValue extends Model
 {
@@ -25,6 +29,7 @@ class RecordValue extends Model
         'value_number',
         'value_date',
         'value_boolean',
+        'attachment_token',
         'sort_order',
         'kind',
         'plugin_slug',
@@ -37,28 +42,54 @@ class RecordValue extends Model
         'sort_order' => 'integer',
     ];
 
+    protected $hidden = ['attachment_token'];
+
+    public function attachmentPath(Record $record): string
+    {
+        if ($this->record_id !== $record->id || ! Str::isUuid($record->uuid) || ! Str::isUuid($this->attachment_token)) {
+            throw new InvalidArgumentException('شناسهٔ فایل معتبر نیست.');
+        }
+
+        return 'record-files/'.$record->uuid.'/'.$this->attachment_token;
+    }
+
+    public function formValue(): mixed
+    {
+        return match ($this->value_type) {
+            'date' => $this->value_date?->format('Y-m-d'),
+            'datetime' => $this->value_date?->format('Y-m-d\TH:i:s'),
+            'formula' => $this->value_text,
+            default => $this->typedValue(),
+        };
+    }
+
     // ---------- روابط ----------
 
+    /** @param  Builder<RecordValue>  $query */
     public function scopeCore(Builder $query): void
     {
         $query->whereNull('plugin_slug');
     }
 
+    /** @param  Builder<RecordValue>  $query */
     public function scopeForPlugin(Builder $query, string $pluginSlug): void
     {
         $query->where('plugin_slug', $pluginSlug);
     }
 
+    /** @return BelongsTo<Record, $this> */
     public function record(): BelongsTo
     {
         return $this->belongsTo(Record::class);
     }
 
+    /** @return BelongsTo<RecordValue, $this> */
     public function parent(): BelongsTo
     {
         return $this->belongsTo(RecordValue::class, 'parent_id');
     }
 
+    /** @return HasMany<RecordValue, $this> */
     public function children(): HasMany
     {
         return $this->hasMany(RecordValue::class, 'parent_id')
@@ -68,6 +99,8 @@ class RecordValue extends Model
 
     /**
      * همه‌ی فرزندان به صورت بازگشتی
+     *
+     * @return HasMany<RecordValue, $this>
      */
     public function descendants(): HasMany
     {
@@ -106,7 +139,7 @@ class RecordValue extends Model
     {
         return match ($this->value_type) {
             'integer' => $this->value_number !== null ? (int) $this->value_number : null,
-            'decimal' => $this->value_number,
+            'decimal', 'formula' => $this->value_number,
             'date', 'datetime' => $this->value_date,
             'boolean' => $this->value_boolean,
             'text', 'json' => $this->value_text,
@@ -118,16 +151,18 @@ class RecordValue extends Model
     /**
      * به‌روزرسانی مقدار (تشخیص نوع خودکار یا صریح)
      */
-    public function updateValue(mixed $value, string $type = 'auto'): void
+    public function updateValue(mixed $value, string $type = 'auto', ?string $result = null): void
     {
         if ($value === null || $value === '' || $value === []) {
-            $this->update([
+            $this->fill([
+                'value_type' => $type === 'auto' ? ($this->value_type ?? 'string') : $type,
                 'value_string' => null,
                 'value_text' => null,
                 'value_number' => null,
                 'value_date' => null,
                 'value_boolean' => null,
-            ]);
+                'attachment_token' => null,
+            ])->save();
 
             return;
         }
@@ -141,26 +176,40 @@ class RecordValue extends Model
             'value_number' => null,
             'value_date' => null,
             'value_boolean' => null,
+            'attachment_token' => null,
         ];
 
         switch ($resolvedType) {
             case 'integer':
             case 'decimal':
-                $row['value_number'] = $value;
+                $row['value_number'] = RecordFields::normalize($value, $resolvedType);
+                break;
+
+            case 'formula':
+                $row['value_text'] = (string) $value;
+                $row['value_number'] = $result ?? (new RecordFormula)->evaluate($row['value_text'], $this->record->numericFields());
+                break;
+
+            case 'attachment':
+                if (! Str::isUuid($this->attachment_token)) {
+                    throw new InvalidArgumentException('پیوست فقط از طریق بارگذاری فایل قابل ثبت است.');
+                }
+                $row['value_string'] = (string) $value;
+                $row['attachment_token'] = $this->attachment_token;
                 break;
 
             case 'date':
             case 'datetime':
-                $row['value_date'] = $value;
+                $row['value_date'] = $this->plugin_slug ? $value : RecordFields::normalize($value, $resolvedType);
                 break;
 
             case 'boolean':
-                $row['value_boolean'] = (bool) $value;
+                $row['value_boolean'] = RecordFields::normalize($value, 'boolean');
                 break;
 
             case 'text':
             case 'json':
-                $row['value_text'] = is_string($value) ? $value : json_encode($value);
+                $row['value_text'] = is_string($value) ? $value : json_encode($value, JSON_THROW_ON_ERROR);
                 break;
 
             case 'relation':
@@ -168,7 +217,7 @@ class RecordValue extends Model
                 break;
 
             default: // string
-                $str = is_array($value) ? json_encode($value) : (string) $value;
+                $str = is_array($value) ? json_encode($value, JSON_THROW_ON_ERROR) : (string) $value;
 
                 if (mb_strlen($str) > 255) {
                     $row['value_text'] = $str;
@@ -179,7 +228,7 @@ class RecordValue extends Model
                 break;
         }
 
-        $this->update($row);
+        $this->fill($row)->save();
     }
 
     // ---------- درخت ----------
@@ -241,6 +290,8 @@ class RecordValue extends Model
 
     /**
      * خروجی آرایه‌ای تودرتو
+     *
+     * @return array<string, mixed>
      */
     public function toArrayTree(): array
     {
@@ -262,6 +313,8 @@ class RecordValue extends Model
     /**
      * همه‌ی برگ‌ها با مسیر کامل
      * مثال: ['name' => 'رضا', 'name.prefix_name' => 'دکتر']
+     *
+     * @return array<string, mixed>
      */
     public function flattenTree(): array
     {

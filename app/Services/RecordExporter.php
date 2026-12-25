@@ -2,27 +2,105 @@
 
 namespace App\Services;
 
+use App\Jobs\ExpireRecordExport;
+use App\Jobs\ProcessRecordTransfer;
+use App\Models\ImportBatch;
 use App\Models\Project;
 use App\Models\Record;
+use App\Models\RecordValue;
 use App\Models\Team;
+use App\Models\User;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Storage;
+use RuntimeException;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
+/** @phpstan-type Columns array<int, string|array{key: string, occurrence: int}> */
 class RecordExporter
 {
+    /**
+     * @param  Columns  $columns
+     * @param  list<int|string>  $ids
+     */
+    public function queueProject(Project $project, string $format, array $columns = [], array $ids = []): ImportBatch
+    {
+        $user = auth()->user();
+        abort_unless($user?->can('view', $project), 403);
+        abort_unless(in_array($format, ['json', 'ndjson'], true), 422);
+        $batch = ImportBatch::create([
+            'operation' => 'export', 'project_id' => $project->id, 'team_id' => $project->team_id,
+            'user_id' => $user->id, 'format' => $format, 'status' => 'pending',
+            'original_filename' => 'project-'.$project->uuid.'-'.now()->format('Ymd-His').'.'.$format,
+            'metadata' => compact('columns', 'ids'),
+        ]);
+        ProcessRecordTransfer::dispatch($batch->id)->afterCommit();
+
+        return $batch;
+    }
+
+    public function runQueued(ImportBatch $batch, Project $project, User $user): void
+    {
+        abort_unless($user->can('view', $project) && $batch->user_id === $user->id && $batch->project_id === $project->id, 403);
+        abort_unless($batch->operation === 'export' && in_array($batch->format, ['json', 'ndjson'], true), 422);
+        $query = $project->activeRecords()->with('values');
+        if ($ids = $batch->metadata['ids'] ?? []) {
+            $query->whereIn('records.id', $ids);
+        }
+        $stream = tmpfile();
+        if (! $stream) {
+            throw new RuntimeException('ساخت فایل موقت ناموفق بود.');
+        }
+        $write = static function (string $bytes) use ($stream): void {
+            if (fwrite($stream, $bytes) !== strlen($bytes)) {
+                throw new RuntimeException('نوشتن خروجی ناموفق بود.');
+            }
+        };
+        $count = 0;
+        $json = $batch->format === 'json';
+        try {
+            if ($json) {
+                $write('[');
+            }
+            foreach ($query->lazyById(200, 'records.id', 'id') as $record) {
+                $row = $this->recordToArray($record, $batch->metadata['columns'] ?? []);
+                $write(($json && $count ? ',' : '').json_encode($row, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR).($json ? '' : "\n"));
+                $count++;
+            }
+            if ($json) {
+                $write(']');
+            }
+            $size = ftell($stream);
+            rewind($stream);
+            if (! Storage::disk('local')->put($batch->privatePath(), $stream, 'private')) {
+                throw new RuntimeException('ذخیرهٔ خروجی ناموفق بود.');
+            }
+        } finally {
+            fclose($stream);
+        }
+        $batch->update(['record_count' => $count, 'file_size' => $size, 'status' => 'completed']);
+        ExpireRecordExport::dispatch($batch->uuid)->delay(now()->addDay()->addMinute());
+    }
+
+    private function validateFormat(string $format): void
+    {
+        abort_unless(in_array($format, ['json', 'ndjson', 'sqlite', 'csv', 'xlsx', 'zip'], true), 422);
+    }
+
     /**
      * Export رکوردهای یک پروژه
      * فرمت‌ها: json | ndjson | sqlite | csv | xlsx | zip
      *
-     * @param  array<int, string>  $columns  اگر خالی باشد، همه‌ی کلیدها
+     * @param  Columns  $columns  اگر خالی باشد، همه‌ی کلیدها
      */
     public function exportProject(
         Project $project,
         array $columns = [],
         string $format = 'json',
     ): StreamedResponse|BinaryFileResponse {
-        $records = $project->records()->with('values')->get();
+        abort_unless(auth()->user()?->can('view', $project), 403);
+        $this->validateFormat($format);
+        $records = $project->activeRecords()->with('values')->get();
 
         return $this->exportRecords($records, $columns, $format, 'project-'.$project->uuid);
     }
@@ -30,6 +108,8 @@ class RecordExporter
     /**
      * Export کل تیم (workspace) - همه‌ی پروژه‌ها
      * ⚠️ CSV برای این سطح پشتیبانی نمی‌شود (فقط json | ndjson | sqlite)
+     *
+     * @param  Columns  $columns
      */
     public function exportTeam(
         Team $team,
@@ -43,7 +123,14 @@ class RecordExporter
             );
         }
 
-        $projects = $team->projects()->with(['records.values'])->get();
+        $this->validateFormat($format);
+        $user = auth()->user();
+        abort_unless($user?->belongsToTeam($team), 403);
+        $projects = Project::whereBelongsTo($team)->get()->filter(fn (Project $project): bool => $user->can('view', $project))->values();
+        $projects->load('activeRecords.values');
+        foreach ($projects as $project) {
+            $project->setRelation('records', $project->activeRecords);
+        }
 
         return $this->exportWorkspace($team, $projects, $columns, $format);
     }
@@ -52,6 +139,8 @@ class RecordExporter
      * خروجی انتخابی چندفرمتی در یک بسته ZIP
      *
      * @param  array<int, string>  $formats
+     * @param  Collection<int, Record>  $records
+     * @param  Columns  $columns
      */
     public function exportBundle(
         Collection $records,
@@ -107,7 +196,7 @@ class RecordExporter
                     $contents = file_get_contents($xlsxTmp);
 
                     if ($contents === false) {
-                        throw new \RuntimeException('ساخت فایل Excel ناموفق بود.');
+                        throw new RuntimeException('ساخت فایل Excel ناموفق بود.');
                     }
 
                     $entries['data.xlsx'] = $contents;
@@ -134,6 +223,9 @@ class RecordExporter
     /**
      * Export یک مجموعه‌ی دلخواه از رکوردها (مثلاً selected records)
      * فرمت‌ها: json | ndjson | sqlite | csv | xlsx | zip
+     *
+     * @param  Collection<int, Record>  $records
+     * @param  Columns  $columns
      */
     public function exportSelection(
         Collection $records,
@@ -141,11 +233,17 @@ class RecordExporter
         string $format = 'json',
         string $nameHint = 'selection',
     ): StreamedResponse|BinaryFileResponse {
+        $this->validateFormat($format);
+
         return $this->exportRecords($records, $columns, $format, $nameHint);
     }
 
     // ================ Internal ================
 
+    /**
+     * @param  Collection<int, Record>  $records
+     * @param  Columns  $columns
+     */
     protected function exportRecords(
         Collection $records,
         array $columns,
@@ -157,6 +255,10 @@ class RecordExporter
         return $this->stream($data, $format, $nameHint);
     }
 
+    /**
+     * @param  Collection<int, Project>  $projects
+     * @param  Columns  $columns
+     */
     protected function exportWorkspace(
         Team $team,
         Collection $projects,
@@ -213,16 +315,57 @@ class RecordExporter
         ]);
     }
 
+    /**
+     * @param  Columns  $columns
+     * @return array<string, mixed>
+     */
     protected function recordToArray(Record $record, array $columns): array
     {
-        $data = $record->data;
+        $data = $rows = $occurrences = $selected = [];
+        $paths = [];
+        foreach ($columns as $column) {
+            if (is_array($column)) {
+                $selected[$column['key']][$column['occurrence']] = true;
+            } else {
+                $paths[] = $column;
+            }
+        }
+        $walk = function (RecordValue $node, ?int $parent = null) use (&$walk, &$rows): mixed {
+            $position = count($rows);
+            $rows[] = [
+                'key' => $node->key, 'parent' => $parent,
+                'type' => $node->value_type === 'attachment' ? 'string' : $node->value_type,
+                'value' => $node->formValue(),
+            ];
+            $value = $node->typedValue();
+            if ($node->children->isEmpty()) {
+                return $value;
+            }
+            $nested = ['value' => $value];
+            foreach ($node->children as $child) {
+                $nested[$child->key] = $walk($child, $position);
+            }
 
-        // فیلتر ستون‌ها (فقط اگر مشخص شده باشد)
-        if (! empty($columns)) {
-            $data = $this->filterColumns($data, $columns);
+            return $nested;
+        };
+        $duplicates = [];
+        foreach ($record->valueTree() as $root) {
+            $key = $root->key;
+            $occurrence = $occurrences[$key] ?? 0;
+            $occurrences[$key] = $occurrence + 1;
+            if ($columns !== [] && ! isset($selected[$key][$occurrence]) && ! in_array($key, $paths, true)) {
+                continue;
+            }
+            $duplicates[$key][] = $walk($root);
+        }
+        foreach ($duplicates as $key => $values) {
+            $data[$key] = count($values) > 1 ? $values : $values[0];
+        }
+        if ($paths !== []) {
+            $data += $this->filterColumns($record->data, $paths);
         }
 
-        return [
+        $result = [
             'uuid' => $record->uuid,
             'title' => $record->title,
             'note' => $record->note,
@@ -230,11 +373,20 @@ class RecordExporter
             'updated_at' => $record->updated_at->toIso8601String(),
             'data' => $data,
         ];
+        if ($rows !== [] && ! array_filter($paths, fn (string $path): bool => str_contains($path, '.'))) {
+            $result['rows'] = $rows;
+        }
+
+        return $result;
     }
 
     /**
      * فیلتر بازگشتی روی درخت مقادیر بر اساس لیست ستون‌ها
      * پشتیبانی از dot notation: "contact.phone"
+     *
+     * @param  array<string, mixed>  $data
+     * @param  list<string>  $columns
+     * @return array<string, mixed>
      */
     protected function filterColumns(array $data, array $columns): array
     {
@@ -258,6 +410,7 @@ class RecordExporter
         return $result;
     }
 
+    /** @param  array<int, array<string, mixed>>  $data */
     protected function stream(array $data, string $format, string $nameHint): StreamedResponse|BinaryFileResponse
     {
         $filename = $nameHint.'-'.now()->format('Ymd-His').'.'.$format;
@@ -295,6 +448,8 @@ class RecordExporter
 
     /**
      * تولید CSV با flatten کردن داده‌های تودرتو (data.contact.phone و …)
+     *
+     * @param  array<int, array<string, mixed>>  $data
      */
     protected function streamCsv(array $data, string $filename): StreamedResponse
     {
@@ -302,12 +457,15 @@ class RecordExporter
 
         return response()->streamDownload(function () use ($data, $columns) {
             $handle = fopen('php://output', 'w');
+            if (! $handle) {
+                throw new RuntimeException('ساخت CSV ناموفق بود.');
+            }
 
             // UTF-8 BOM برای نمایش صحیح فارسی در Excel
             fwrite($handle, "\xEF\xBB\xBF");
 
             // سرستون‌ها
-            fputcsv($handle, $columns, ',', '"', '\\');
+            fputcsv($handle, $columns, escape: '');
 
             // ردیف‌های داده
             foreach ($data as $row) {
@@ -315,7 +473,7 @@ class RecordExporter
                 foreach ($columns as $column) {
                     $line[] = $this->csvValue(data_get($row, $column));
                 }
-                fputcsv($handle, $line, ',', '"', '\\');
+                fputcsv($handle, $line, escape: '');
             }
 
             fclose($handle);
@@ -326,12 +484,16 @@ class RecordExporter
 
     /**
      * جمع‌آوری همه‌ی مسیرهای ستون‌ها از روی همه‌ی ردیف‌ها
+     *
+     * @param  array<int, array<string, mixed>>  $data
+     * @return list<string>
      */
     protected function collectCsvColumns(array $data): array
     {
         $columns = [];
 
         foreach ($data as $row) {
+            unset($row['rows']);
             $this->flattenRowKeys($row, '', $columns);
         }
 
@@ -341,27 +503,21 @@ class RecordExporter
     /**
      * flatten کردن کلیدها به صورت dot notation
      * آرایه‌های انجمنی (assoc) بازگشتی، لیست‌ها به‌عنوان مقدار نگه داشته می‌شوند
+     *
+     * @param  array<mixed>  $data
+     * @param  array<string, bool>  $columns
      */
     protected function flattenRowKeys(array $data, string $prefix, array &$columns): void
     {
         foreach ($data as $key => $value) {
             $path = $prefix === '' ? (string) $key : $prefix.'.'.$key;
 
-            if (is_array($value) && $this->isAssoc($value)) {
+            if (is_array($value) && ! array_is_list($value)) {
                 $this->flattenRowKeys($value, $path, $columns);
             } else {
                 $columns[$path] = true;
             }
         }
-    }
-
-    protected function isAssoc(array $arr): bool
-    {
-        if ($arr === []) {
-            return false;
-        }
-
-        return array_keys($arr) !== range(0, count($arr) - 1);
     }
 
     /**
@@ -394,9 +550,7 @@ class RecordExporter
 
         // محافظت از CSV Injection برای مقادیری که با کاراکترهای خطرناک شروع می‌شوند
         // (به‌جز اعدادی که با - شروع می‌شوند)
-        if ($string !== '' && ! is_numeric($string)
-            && in_array($string[0], ['=', '+', '-', '@', "\t", "\r"], true)
-        ) {
+        if (! is_numeric($string) && preg_match('/^(?:[\t\r\n]|\s*[=+@-])/u', $string)) {
             $string = "'".$string;
         }
 
@@ -459,7 +613,7 @@ class RecordExporter
             $xlsxBytes = file_get_contents($xlsxTmp);
 
             if ($xlsxBytes === false) {
-                throw new \RuntimeException('ساخت فایل Excel برای بسته ZIP ناموفق بود.');
+                throw new RuntimeException('ساخت فایل Excel برای بسته ZIP ناموفق بود.');
             }
 
             $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
@@ -480,6 +634,7 @@ class RecordExporter
         }
     }
 
+    /** @param  Collection<int, Project>  $projects */
     protected function exportWorkspaceXlsx(Team $team, Collection $projects): BinaryFileResponse
     {
         $sheets = [];
@@ -507,6 +662,7 @@ class RecordExporter
         ])->deleteFileAfterSend(true);
     }
 
+    /** @param  Collection<int, Project>  $projects */
     protected function exportWorkspaceZip(Team $team, Collection $projects): BinaryFileResponse
     {
         $workspace = [
@@ -561,7 +717,7 @@ class RecordExporter
             $xlsxBytes = file_get_contents($xlsxTmp);
 
             if ($xlsxBytes === false) {
-                throw new \RuntimeException('ساخت فایل Excel برای بسته ZIP ناموفق بود.');
+                throw new RuntimeException('ساخت فایل Excel برای بسته ZIP ناموفق بود.');
             }
 
             return $this->zipDownload([
@@ -579,7 +735,7 @@ class RecordExporter
      */
     protected function sqliteBytes(array $data): string
     {
-        $tmp = tempnam(sys_get_temp_dir(), 'bundle_').'.sqlite';
+        $tmp = tempnam(sys_get_temp_dir(), 'bundle_');
         $pdo = new \PDO('sqlite:'.$tmp);
         $pdo->exec('
             CREATE TABLE records (
@@ -589,11 +745,12 @@ class RecordExporter
                 note TEXT,
                 created_at TEXT,
                 updated_at TEXT,
-                data_json TEXT
+                data_json TEXT,
+                fields_json TEXT
             );
         ');
 
-        $stmt = $pdo->prepare('INSERT INTO records (uuid, title, note, created_at, updated_at, data_json) VALUES (?,?,?,?,?,?)');
+        $stmt = $pdo->prepare('INSERT INTO records (uuid, title, note, created_at, updated_at, data_json, fields_json) VALUES (?,?,?,?,?,?,?)');
         $pdo->beginTransaction();
 
         foreach ($data as $row) {
@@ -604,6 +761,7 @@ class RecordExporter
                 $row['created_at'],
                 $row['updated_at'],
                 json_encode($row['data'], JSON_UNESCAPED_UNICODE),
+                isset($row['rows']) ? json_encode($row['rows'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) : null,
             ]);
         }
 
@@ -614,7 +772,7 @@ class RecordExporter
         @unlink($tmp);
 
         if ($contents === false) {
-            throw new \RuntimeException('ساخت فایل SQLite برای بسته ZIP ناموفق بود.');
+            throw new RuntimeException('ساخت فایل SQLite برای بسته ZIP ناموفق بود.');
         }
 
         return $contents;
@@ -634,7 +792,7 @@ class RecordExporter
         $base = tempnam(sys_get_temp_dir(), 'xlsx_');
 
         if ($base === false) {
-            throw new \RuntimeException('ساخت فایل موقت Excel ناموفق بود.');
+            throw new RuntimeException('ساخت فایل موقت Excel ناموفق بود.');
         }
 
         $path = $base.'.xlsx';
@@ -643,7 +801,7 @@ class RecordExporter
         $zip = new \ZipArchive;
 
         if ($zip->open($path, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
-            throw new \RuntimeException('باز کردن فایل Excel ناموفق بود.');
+            throw new RuntimeException('باز کردن فایل Excel ناموفق بود.');
         }
 
         $count = count($sheets);
@@ -671,7 +829,7 @@ class RecordExporter
 
         foreach ($sheets as $index => $sheet) {
             $number = $index + 1;
-            $name = $this->uniqueSheetName((string) ($sheet['name'] ?? ''), $number, $usedNames);
+            $name = $this->uniqueSheetName($sheet['name'], $number, $usedNames);
             $usedNames[] = $name;
 
             $workbook .= '<sheet name="'.$this->xmlValue($name).'" sheetId="'.$number.'" r:id="rId'.$number.'"/>';
@@ -680,7 +838,7 @@ class RecordExporter
             $xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
                 .'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>';
 
-            foreach (($sheet['rows'] ?? []) as $rowIndex => $row) {
+            foreach ($sheet['rows'] as $rowIndex => $row) {
                 $rowNumber = $rowIndex + 1;
                 $xml .= '<row r="'.$rowNumber.'">';
 
@@ -700,7 +858,7 @@ class RecordExporter
                 $zip->close();
                 @unlink($path);
 
-                throw new \RuntimeException('نوشتن برگه Excel ناموفق بود.');
+                throw new RuntimeException('نوشتن برگه Excel ناموفق بود.');
             }
         }
 
@@ -731,7 +889,7 @@ class RecordExporter
         if (! $zip->close()) {
             @unlink($path);
 
-            throw new \RuntimeException('بسته‌بندی فایل Excel ناموفق بود.');
+            throw new RuntimeException('بسته‌بندی فایل Excel ناموفق بود.');
         }
 
         return $path;
@@ -745,7 +903,7 @@ class RecordExporter
         $base = tempnam(sys_get_temp_dir(), 'zip_');
 
         if ($base === false) {
-            throw new \RuntimeException('ساخت فایل موقت ZIP ناموفق بود.');
+            throw new RuntimeException('ساخت فایل موقت ZIP ناموفق بود.');
         }
 
         $path = $base.'.zip';
@@ -754,7 +912,7 @@ class RecordExporter
         $zip = new \ZipArchive;
 
         if ($zip->open($path, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
-            throw new \RuntimeException('ساخت فایل ZIP ناموفق بود.');
+            throw new RuntimeException('ساخت فایل ZIP ناموفق بود.');
         }
 
         foreach ($entries as $name => $contents) {
@@ -764,7 +922,7 @@ class RecordExporter
         if (! $zip->close()) {
             @unlink($path);
 
-            throw new \RuntimeException('بسته‌بندی ZIP ناموفق بود.');
+            throw new RuntimeException('بسته‌بندی ZIP ناموفق بود.');
         }
 
         return response()->download($path, $filename, [
@@ -822,11 +980,11 @@ class RecordExporter
         $handle = fopen('php://temp', 'w+');
 
         if ($handle === false) {
-            throw new \RuntimeException('ساخت CSV ناموفق بود.');
+            throw new RuntimeException('ساخت CSV ناموفق بود.');
         }
 
         fwrite($handle, "\xEF\xBB\xBF");
-        fputcsv($handle, $columns, ',', '"', '\\');
+        fputcsv($handle, $columns, escape: '');
 
         foreach ($data as $row) {
             $line = [];
@@ -835,7 +993,7 @@ class RecordExporter
                 $line[] = $this->csvValue(data_get($row, $column));
             }
 
-            fputcsv($handle, $line, ',', '"', '\\');
+            fputcsv($handle, $line, escape: '');
         }
 
         rewind($handle);
@@ -847,9 +1005,10 @@ class RecordExporter
 
     // ================ SQLite (بدون تغییر) ================
 
+    /** @param  array<int, array<string, mixed>>  $data */
     protected function streamSqlite(array $data, string $filename): BinaryFileResponse
     {
-        $tmp = tempnam(sys_get_temp_dir(), 'exp_').'.sqlite';
+        $tmp = tempnam(sys_get_temp_dir(), 'exp_');
         $pdo = new \PDO('sqlite:'.$tmp);
 
         $pdo->exec('
@@ -860,7 +1019,8 @@ class RecordExporter
                 note TEXT,
                 created_at TEXT,
                 updated_at TEXT,
-                data_json TEXT
+                data_json TEXT,
+                fields_json TEXT
             );
             CREATE TABLE record_values (
                 id INTEGER PRIMARY KEY,
@@ -878,7 +1038,7 @@ class RecordExporter
             CREATE INDEX idx_rv_key ON record_values(key);
         ');
 
-        $stmtR = $pdo->prepare('INSERT INTO records (uuid, title, note, created_at, updated_at, data_json) VALUES (?,?,?,?,?,?)');
+        $stmtR = $pdo->prepare('INSERT INTO records (uuid, title, note, created_at, updated_at, data_json, fields_json) VALUES (?,?,?,?,?,?,?)');
         $stmtV = $pdo->prepare('INSERT INTO record_values (record_uuid, parent_uuid, key, value_type, value_string, value_text, value_number, value_date, value_boolean) VALUES (?,?,?,?,?,?,?,?,?)');
 
         $pdo->beginTransaction();
@@ -891,6 +1051,7 @@ class RecordExporter
                 $row['created_at'],
                 $row['updated_at'],
                 json_encode($row['data'], JSON_UNESCAPED_UNICODE),
+                isset($row['rows']) ? json_encode($row['rows'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) : null,
             ]);
         }
 
@@ -899,10 +1060,11 @@ class RecordExporter
         return response()->download($tmp, $filename)->deleteFileAfterSend(true);
     }
 
+    /** @param  Collection<int, Project>  $projects */
     protected function exportWorkspaceSqlite(Team $team, Collection $projects): BinaryFileResponse
     {
         $filename = 'workspace-'.$team->uuid.'-'.now()->format('Ymd-His').'.sqlite';
-        $tmp = tempnam(sys_get_temp_dir(), 'wsp_').'.sqlite';
+        $tmp = tempnam(sys_get_temp_dir(), 'wsp_');
 
         $pdo = new \PDO('sqlite:'.$tmp);
         $pdo->exec('
@@ -919,7 +1081,8 @@ class RecordExporter
                 note TEXT,
                 created_at TEXT,
                 updated_at TEXT,
-                data_json TEXT
+                data_json TEXT,
+                fields_json TEXT
             );
             CREATE TABLE record_values (
                 record_uuid TEXT,
@@ -935,7 +1098,7 @@ class RecordExporter
         ');
 
         $stmtP = $pdo->prepare('INSERT INTO projects VALUES (?,?,?,?)');
-        $stmtR = $pdo->prepare('INSERT INTO records VALUES (?,?,?,?,?,?,?)');
+        $stmtR = $pdo->prepare('INSERT INTO records VALUES (?,?,?,?,?,?,?,?)');
         $stmtV = $pdo->prepare('INSERT INTO record_values VALUES (?,?,?,?,?,?,?,?)');
 
         $pdo->beginTransaction();
@@ -949,6 +1112,7 @@ class RecordExporter
             ]);
 
             foreach ($project->records as $record) {
+                $row = $this->recordToArray($record, []);
                 $stmtR->execute([
                     $record->uuid,
                     $project->uuid,
@@ -956,7 +1120,8 @@ class RecordExporter
                     $record->note,
                     $record->created_at->toIso8601String(),
                     $record->updated_at->toIso8601String(),
-                    json_encode($record->data, JSON_UNESCAPED_UNICODE),
+                    json_encode($row['data'], JSON_UNESCAPED_UNICODE),
+                    isset($row['rows']) ? json_encode($row['rows'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) : null,
                 ]);
 
                 foreach ($record->values as $v) {

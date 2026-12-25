@@ -1,0 +1,32 @@
+{
+    "id": "reports",
+    "name": "گزارش‌ساز",
+    "type": "plugin",
+    "version": "1.0.0",
+    "scopes": ["team"],
+    "provider": "Plugins\\Reports\\Main",
+    "official": true,
+    "description": "فیلتر، گروه‌بندی و محاسبهٔ داده‌های پروژه با نمودارهای قابل ذخیره",
+    "permissions": ["records.read", "reports.manage"],
+    "permission_labels": {"reports.manage": "ذخیره و ویرایش گزارش‌های پروژه"},
+    "settings": {
+        "dashboard": {"type": "boolean", "default": true, "label": "نمایش گزارش‌ها در خانهٔ میزکار"},
+        "limit": {"type": "integer", "label": "تعداد گروه‌ها پیش از «سایر»", "min": 1, "max": 24, "default": 10, "required": true},
+        "saved": {
+            "type": "list", "default": [], "hidden": true, "max": 30, "label": "گزارش‌های ذخیره‌شده",
+            "fields": {
+                "id": {"type": "string", "required": true, "max": 36},
+                "name": {"type": "string", "label": "نام گزارش", "required": true, "max": 100},
+                "project": {"type": "string", "required": true, "max": 36, "label": "پروژه"},
+                "group": {"type": "string", "required": true, "max": 105, "label": "کلید گروه‌بندی", "default": "created_at"},
+                "aggregate": {"type": "select", "required": true, "label": "محاسبه", "default": "count", "options": {"count": "تعداد", "sum": "مجموع", "avg": "میانگین", "min": "کمینه", "max": "بیشینه"}},
+                "metric": {"type": "string", "label": "کلید مقدار عددی", "max": 105},
+                "chart": {"type": "select", "required": true, "label": "نوع نمایش", "default": "bar", "options": {"bar": "میله‌ای", "column": "ستونی", "table": "جدول"}},
+                "days": {"type": "integer", "label": "تعداد روزهای اخیر", "default": 0, "min": 0, "max": 3650},
+                "filter": {"type": "string", "label": "کلید فیلتر", "max": 105},
+                "operator": {"type": "select", "label": "شرط", "default": "always", "required": true, "options": {"always": "بدون فیلتر", "equals": "برابر", "not_equals": "نابرابر", "contains": "شامل", "gt": "بزرگ‌تر", "lt": "کوچک‌تر", "empty": "خالی است"}},
+                "expected": {"type": "string", "label": "مقدار فیلتر", "max": 255}
+            }
+        }
+    }
+}

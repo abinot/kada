@@ -9,6 +9,10 @@ use Illuminate\Validation\ValidationException;
 
 class OtpService
 {
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return array{OtpChallenge, string}
+     */
     public function send(string $phone, string $purpose, ?string $name = null, array $payload = []): array
     {
         $phone = PhoneNumber::normalize($phone) ?? $phone;

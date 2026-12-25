@@ -15,6 +15,7 @@ final class PluginManifest
      * @param  array{kada?: string, plugins?: array<int, string>}  $requires
      * @param  array<string, string>  $permissionLabels
      * @param  array<string, mixed>  $settingsSchema
+     * @param  array<string, array{settings?: array<string, string>, record_values?: array<string, string>}>  $upgrades
      */
     public function __construct(
         public readonly string $id,
@@ -31,6 +32,8 @@ final class PluginManifest
         public readonly bool $mandatory = false,
         public readonly array $permissionLabels = [],
         public readonly array $settingsSchema = [],
+        public readonly array $upgrades = [],
+        public readonly bool $legacySettings = false,
     ) {}
 
     public static function fromFile(string $path): self
@@ -56,7 +59,7 @@ final class PluginManifest
     {
         $id = $data['id'] ?? null;
 
-        if (! is_string($id) || ! preg_match('/^[a-z0-9][a-z0-9_-]*$/', $id)) {
+        if (! is_string($id) || ! preg_match('/^[a-z0-9][a-z0-9_-]{0,63}$/D', $id)) {
             throw new InvalidArgumentException('Plugin manifest [id] must be a lowercase slug.');
         }
 
@@ -74,7 +77,7 @@ final class PluginManifest
 
         $version = $data['version'] ?? null;
 
-        if (! is_string($version) || trim($version) === '') {
+        if (! is_string($version) || strlen($version) > 32 || ! preg_match('/^\d+(?:\.\d+)*(?:[-+][a-z0-9.-]+)?$/iD', $version)) {
             throw new InvalidArgumentException("Plugin [{$id}] must have a version.");
         }
 
@@ -98,6 +101,29 @@ final class PluginManifest
         $description = $data['description'] ?? null;
         $permissionLabels = $data['permission_labels'] ?? [];
         $settingsSchema = $data['settings'] ?? [];
+
+        if (! is_array($settingsSchema) || ! is_array($data['upgrades'] ?? [])) {
+            throw new InvalidArgumentException("Plugin [{$id}] has invalid settings or upgrades.");
+        }
+
+        PluginSettings::assertSchema($settingsSchema);
+        foreach ($data['upgrades'] ?? [] as $to => $step) {
+            if (! preg_match('/^\d+(?:\.\d+)*$/D', (string) $to) || ! is_array($step)
+                || array_diff(array_keys($step), ['settings', 'record_values']) !== []) {
+                throw new InvalidArgumentException('مرحلهٔ به‌روزرسانی نامعتبر است.');
+            }
+            foreach ($step as $renames) {
+                if (! is_array($renames)) {
+                    throw new InvalidArgumentException('نگاشت کلیدهای به‌روزرسانی معتبر نیست.');
+                }
+                foreach ($renames as $from => $target) {
+                    if (! is_string($from) || ! is_string($target) || trim($from) === '' || trim($target) === ''
+                        || $from === $target || mb_strlen($target) > 100) {
+                        throw new InvalidArgumentException('نام کلید به‌روزرسانی معتبر نیست.');
+                    }
+                }
+            }
+        }
 
         if (! is_array($permissionLabels)) {
             throw new InvalidArgumentException("Plugin [{$id}] field [permission_labels] must be an object.");
@@ -128,7 +154,9 @@ final class PluginManifest
             official: (bool) ($data['official'] ?? false),
             mandatory: (bool) ($data['mandatory'] ?? false),
             permissionLabels: $normalizedLabels,
-            settingsSchema: is_array($settingsSchema) ? $settingsSchema : [],
+            settingsSchema: $settingsSchema,
+            upgrades: $data['upgrades'] ?? [],
+            legacySettings: ($data['legacy_settings'] ?? false) === true,
         );
     }
 
@@ -183,6 +211,7 @@ final class PluginManifest
         return in_array($scope, $this->scopes, true);
     }
 
+    /** @return array<string, mixed> */
     public function toArray(): array
     {
         return [
@@ -200,6 +229,8 @@ final class PluginManifest
             'mandatory' => $this->mandatory,
             'permission_labels' => $this->permissionLabels,
             'settings' => $this->settingsSchema,
+            'legacy_settings' => $this->legacySettings,
+            'upgrades' => $this->upgrades,
         ];
     }
 }

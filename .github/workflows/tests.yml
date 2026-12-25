@@ -2,16 +2,36 @@ name: tests
 
 on:
   push:
-    branches:
-      - main
+    branches: [main, B]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Request deployment of the tested default-branch commit
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   ci:
+    name: ${{ matrix.suite }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [checks, browser]
+    env:
+      APP_ENV: testing
+      APP_DEBUG: 'false'
+      DB_CONNECTION: sqlite
+      DB_DATABASE: ':memory:'
+      QUEUE_CONNECTION: sync
+      CACHE_STORE: array
+      SESSION_DRIVER: array
+      KADA_REALTIME_ENABLED: 'false'
 
     steps:
       - name: Checkout code
@@ -23,6 +43,7 @@ jobs:
         uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
         with:
           php-version: '8.5'
+          extensions: pdo_sqlite, sodium, mbstring, intl, zip
           tools: composer:v2
           coverage: none
 
@@ -31,8 +52,66 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Setup Application
-        run: composer setup
+      - name: Install locked dependencies and build assets
+        run: |
+          export APP_KEY="$(php -r 'echo "base64:", base64_encode(random_bytes(32));')"
+          echo "::add-mask::$APP_KEY"
+          echo "APP_KEY=$APP_KEY" >> "$GITHUB_ENV"
+          composer install --no-interaction --prefer-dist --no-progress
+          npm ci
+          npm run build
 
       - name: Run CI Checks
+        if: matrix.suite == 'checks'
         run: composer ci:check
+
+      - name: Install isolated browser runner
+        if: matrix.suite == 'browser'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --package-lock=false --ignore-scripts playwright@1.58.2
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
+
+      - name: Run workspace flows on an isolated, loopback-only application
+        if: matrix.suite == 'browser'
+        env:
+          NODE_PATH: ${{ runner.temp }}/browser/node_modules
+          DB_DATABASE: ${{ runner.temp }}/browser.sqlite
+          APP_ENV: local
+          APP_URL: http://127.0.0.1:8783
+          OTP_EXPOSE_CODE: 'true'
+          SESSION_DRIVER: database
+          QUEUE_CONNECTION: database
+          KADA_REALTIME_POLL_SECONDS: '5'
+        run: |
+          touch "$DB_DATABASE"
+          php artisan migrate --force --no-interaction
+          php artisan queue:work --sleep=1 --tries=1 --timeout=80 --no-interaction --quiet &
+          worker=$!
+          php artisan serve --host=127.0.0.1 --port=8783 --tries=1 --no-reload --no-interaction --quiet &
+          server=$!
+          trap 'kill "$server" "$worker" 2>/dev/null || true' EXIT
+          curl --fail --silent --retry 10 --retry-delay 1 --retry-connrefused "$APP_URL/up" --output /dev/null
+          node tests/Browser/workspace.cjs
+
+  deploy:
+    needs: ci
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.deploy &&
+      vars.KADA_DEPLOY_ENABLED == 'true' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    permissions: {}
+    concurrency: kada-production
+    steps:
+      - name: Request deployment of the verified commit
+        env:
+          DEPLOY_HOOK: ${{ secrets.KADA_DEPLOY_HOOK }}
+          DEPLOY_TOKEN: ${{ secrets.KADA_DEPLOY_TOKEN }}
+        run: |
+          test -n "$DEPLOY_HOOK" && test -n "$DEPLOY_TOKEN" || exit 1
+          status=$(curl --silent --proto '=https' --max-time 30 --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer $DEPLOY_TOKEN" --header 'Content-Type: application/json' \
+            --data "{\"sha\":\"$GITHUB_SHA\"}" --url "$DEPLOY_HOOK")
+          [[ "$status" == 2?? ]]

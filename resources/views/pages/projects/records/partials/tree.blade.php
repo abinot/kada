@@ -2,7 +2,7 @@
     @foreach ($this->records as $record)
         @php $expanded = in_array($record->id, $expandedRecords); @endphp
 
-        <flux:card class="p-3">
+        <flux:card class="p-3" wire:key="record-tree-{{ $record->id }}">
             <div class="flex items-center gap-2">
                 <button
                     type="button"
@@ -42,7 +42,7 @@
 
             @if ($expanded)
                 <div class="mt-3 ps-8 pe-2 border-s-2 border-zinc-200 dark:border-zinc-700">
-                    @php $roots = $record->rootValues()->with('descendants')->get(); @endphp
+                    @php $roots = $record->valueTree(); @endphp
 
                     @if ($roots->isEmpty())
                         <flux:text class="text-sm text-neutral-500">این رکورد مقداری ندارد.</flux:text>

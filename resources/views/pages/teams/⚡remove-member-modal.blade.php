@@ -32,7 +32,7 @@ new class extends Component {
     {
         Gate::authorize('removeMember', $this->team);
 
-        $user = User::findOrFail($this->memberId);
+        $user = $this->team->members()->wherePivot('role', '!=', 'owner')->findOrFail($this->memberId);
 
         if ($this->memberName === '') {
             $this->memberName = $user->name;
@@ -43,7 +43,8 @@ new class extends Component {
             ->delete();
 
         if ($user->isCurrentTeam($this->team)) {
-            $user->switchTeam($user->personalTeam());
+            $nextTeam = $user->personalTeam() ?? $user->fallbackTeam();
+            $user->update(['current_team_id' => $nextTeam?->id]);
         }
 
         $this->dispatch('close-modal', name: $this->modalName);

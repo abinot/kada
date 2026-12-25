@@ -1,11 +1,13 @@
 <!DOCTYPE html>
-<html lang="{{ str_replace('_', '-', app()->getLocale()) }}" class="dark" dir="rtl">
+<html lang="fa" dir="rtl">
     <head>
         @include('partials.head')
     </head>
     <body class="min-h-screen bg-white dark:bg-zinc-800">
+        <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:start-2 focus:top-2 focus:z-50 focus:rounded-lg focus:bg-zinc-900 focus:p-3 focus:text-white">رفتن به محتوای صفحه</a>
         @php
             $isDashboard = request()->routeIs('khoneh', 'khoneh.dashboard') && ! request()->route('current_team');
+            $workspaceTeams = $isDashboard ? collect() : auth()->user()->visibleWorkspaces();
         @endphp
 
         <flux:header container class="border-b border-zinc-200 bg-zinc-50 px-3 sm:px-5 dark:border-zinc-700 dark:bg-zinc-900">
@@ -13,15 +15,18 @@
                 <flux:sidebar.toggle class="lg:hidden me-2" icon="bars-2" inset="left" />
             @endunless
 
-            <x-app-logo href="{{ route('khoneh') }}" wire:navigate />
+            <x-app-logo href="{{ route('khoneh.dashboard') }}" wire:navigate />
 
             <flux:navbar class="-mb-px ms-3 hidden lg:flex">
-                <flux:navbar.item icon="layout-grid" :href="route('khoneh')" :current="request()->routeIs('khoneh', 'khoneh.dashboard') && ! request()->route('current_team')" wire:navigate>
+                <flux:navbar.item icon="layout-grid" :href="route('khoneh.dashboard')" :current="$isDashboard" wire:navigate>
                     {{ __('داشبورد') }}
                 </flux:navbar.item>
             </flux:navbar>
 
             <flux:spacer />
+
+            <livewire:command-palette />
+            <livewire:notification-center />
 
             <flux:navbar class="me-1.5 hidden space-x-0.5 rtl:space-x-reverse py-0! sm:flex">
                 <flux:tooltip :content="__('مدیریت تیم‌ها')" position="bottom">
@@ -38,7 +43,7 @@
         @unless ($isDashboard)
             <flux:sidebar collapsible="mobile" sticky class="lg:hidden border-e border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900">
                 <flux:sidebar.header>
-                    <x-app-logo :sidebar="true" href="{{ route('khoneh') }}" wire:navigate />
+                    <x-app-logo :sidebar="true" href="{{ route('khoneh.dashboard') }}" wire:navigate />
                     <flux:sidebar.collapse class="lg:hidden" />
                 </flux:sidebar.header>
 

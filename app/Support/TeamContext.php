@@ -19,13 +19,12 @@ class TeamContext
     public static function resolve(?Project $project = null, ?User $user = null): ?Team
     {
         $user ??= auth()->user();
-        $request = request();
-        $route = $request?->route();
+        $route = request()->route();
 
         $routeTeam = $route?->parameter('current_team') ?? $route?->parameter('team');
 
         if ($routeTeam instanceof Team) {
-            $team = Team::query()->find($routeTeam->getKey());
+            $team = Team::query()->find($routeTeam->id);
         } elseif (is_string($routeTeam) && $routeTeam !== '') {
             $team = Team::query()->where('uuid', $routeTeam)->first();
         } else {
@@ -39,13 +38,15 @@ class TeamContext
                 abort(404);
             }
 
+            abort_if($project && ! $user->can('view', $project), 403);
+
             return $team;
         }
 
         if ($project) {
             $team = $project->team;
 
-            abort_if(! $team || ! $user || ! $user->belongsToTeam($team), 403);
+            abort_if(! $team || ! $user || ! $user->can('view', $project), 403);
 
             return $team;
         }

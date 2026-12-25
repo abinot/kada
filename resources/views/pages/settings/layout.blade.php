@@ -3,6 +3,8 @@
         <flux:navlist aria-label="تنظیمات">
             <flux:navlist.item :href="route('profile.edit')" wire:navigate>پروفایل</flux:navlist.item>
             <flux:navlist.item :href="route('security.edit')" wire:navigate>امنیت</flux:navlist.item>
+            <flux:navlist.item :href="route('api-keys.index')" wire:navigate>کلیدهای API</flux:navlist.item>
+            <flux:navlist.item :href="route('notifications.index')" wire:navigate>اعلان‌ها</flux:navlist.item>
             <flux:navlist.item :href="route('teams.index')" :current="request()->routeIs('teams.*')" wire:navigate>تیم‌ها</flux:navlist.item>
             <flux:navlist.item :href="route('appearance.edit')" wire:navigate>نمایش</flux:navlist.item>
         </flux:navlist>

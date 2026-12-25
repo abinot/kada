@@ -97,6 +97,7 @@ test('unknown phone numbers start unified registration and welcome onboarding', 
     $this->get(route('welcome.onboarding'))
         ->assertOk()
         ->assertSee('data-test="welcome-congrats"', false)
+        ->assertSee('href="'.route('khoneh.dashboard').'"', false)
         ->assertSee('مینا جان');
 });
 

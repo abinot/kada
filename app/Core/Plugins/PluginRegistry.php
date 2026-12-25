@@ -6,10 +6,16 @@ use App\Enums\PluginScope;
 use App\Enums\PluginType;
 use App\Models\Plugin;
 use App\Models\PluginActivation;
+use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
 class PluginRegistry
 {
+    private const BUNDLED = ['framework', 'reminder', 'automation', 'reports', 'connector', 'notifications'];
+
+    /** @var array<string, string> */
+    private array $installed = [];
+
     private readonly PluginAutoloader $autoloader;
 
     public function __construct(?PluginAutoloader $autoloader = null)
@@ -37,11 +43,15 @@ class PluginRegistry
             foreach (glob(rtrim($directory, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'*', GLOB_ONLYDIR) ?: [] as $pluginDirectory) {
                 $manifestPath = $pluginDirectory.DIRECTORY_SEPARATOR.'plugin.json';
 
-                if (! is_file($manifestPath)) {
+                if (! is_file($manifestPath) || is_link($pluginDirectory) || is_link($manifestPath)) {
                     continue;
                 }
 
                 $manifest = PluginManifest::fromFile($manifestPath);
+
+                if ($manifest->id !== basename($pluginDirectory)) {
+                    throw new InvalidArgumentException('نام پوشه باید با شناسهٔ افزونه یکسان باشد.');
+                }
 
                 if ($manifest->type->value !== $expectedType) {
                     throw new InvalidArgumentException(
@@ -70,8 +80,58 @@ class PluginRegistry
         $manifests = $this->discover($modulesPath, $pluginsPath);
 
         foreach ($manifests as $manifest) {
-            $plugin = Plugin::query()->firstOrNew(['slug' => $manifest->id]);
-            $path = $this->pathFor($manifest, $modulesPath, $pluginsPath);
+            $this->persist($manifest, $this->pathFor($manifest, $modulesPath, $pluginsPath));
+        }
+
+        return $manifests;
+    }
+
+    /**
+     * Bootstrap shipped extensions without silently upgrading installed versions.
+     *
+     * @return array<string, PluginManifest>
+     */
+    public function setup(): array
+    {
+        $manifests = $this->discover();
+        $installed = Plugin::query()->pluck('slug')->all();
+        foreach ($manifests as $manifest) {
+            if (! in_array($manifest->id, $installed, true)
+                && ($manifest->type === PluginType::Module || in_array($manifest->id, self::BUNDLED, true))) {
+                $this->persist($manifest, $this->pathFor($manifest, null, null));
+            }
+        }
+
+        return $manifests;
+    }
+
+    public function installLocal(string $slug, bool $upgrade = false): Plugin
+    {
+        $manifest = $this->discover()[$slug] ?? throw new InvalidArgumentException('بستهٔ محلی معتبر پیدا نشد.');
+        if (! $upgrade && $manifest->type === PluginType::Module) {
+            throw new InvalidArgumentException('نصب دستی ماژول مجاز نیست.');
+        }
+
+        return $this->persist($manifest, $this->pathFor($manifest, null, null), $upgrade);
+    }
+
+    private function persist(PluginManifest $manifest, string $path, ?bool $upgrade = null): Plugin
+    {
+        $plugin = DB::transaction(function () use ($manifest, $path, $upgrade): Plugin {
+            $plugin = Plugin::query()->lockForUpdate()->firstOrNew(['slug' => $manifest->id]);
+            if ($upgrade !== null && $plugin->exists !== $upgrade) {
+                throw new InvalidArgumentException('وضعیت نصب تغییر کرده است. فهرست را تازه کنید.');
+            }
+            if ($plugin->exists) {
+                $comparison = version_compare($manifest->version, $plugin->version);
+                if ($manifest->type !== $plugin->type || $comparison < 0 || ($upgrade && $comparison === 0)) {
+                    throw new InvalidArgumentException('نوع افزونه یا نسخهٔ به‌روزرسانی معتبر نیست.');
+                }
+
+                if ($comparison > 0) {
+                    app(PluginUpgrade::class)->apply($plugin, $manifest);
+                }
+            }
 
             $plugin->fill([
                 'name' => $manifest->name,
@@ -87,10 +147,12 @@ class PluginRegistry
             }
 
             $plugin->save();
-            $this->autoloader->register($manifest, $path);
-        }
 
-        return $manifests;
+            return $plugin;
+        });
+        $this->autoloader->register($manifest, $path);
+
+        return $plugin;
     }
 
     public function registerInstalledAutoloaders(): void
@@ -99,6 +161,12 @@ class PluginRegistry
             foreach (Plugin::query()->whereNotNull('path')->get() as $plugin) {
                 try {
                     $manifest = PluginManifest::fromArray($plugin->manifest ?? []);
+                    $path = $this->pathFor($manifest, null, null);
+                    if ($manifest->id !== $plugin->slug || $manifest->type !== $plugin->type
+                        || $plugin->path !== $path || is_link($path) || ! is_dir($path)) {
+                        continue;
+                    }
+                    $this->installed[$path] = $plugin->version;
                     $this->autoloader->register($manifest, $plugin->path);
                 } catch (InvalidArgumentException) {
                     continue;
@@ -116,7 +184,7 @@ class PluginRegistry
             config('kada.plugins_path', base_path('plugins')),
         ];
 
-        foreach ($bases as $base) {
+        foreach ($bases as $index => $base) {
             if (! is_dir($base)) {
                 continue;
             }
@@ -125,9 +193,16 @@ class PluginRegistry
                 $routes = $directory.DIRECTORY_SEPARATOR.'routes.php';
                 $manifest = $directory.DIRECTORY_SEPARATOR.'plugin.json';
 
-                if (is_file($manifest) && is_file($routes)) {
+                if (is_file($manifest) && is_file($routes) && ! is_link($directory) && ! is_link($manifest) && ! is_link($routes)) {
                     try {
                         $parsed = PluginManifest::fromFile($manifest);
+                        if (basename($directory) !== $parsed->id || ($index === 0) !== ($parsed->type === PluginType::Module)) {
+                            continue;
+                        }
+                        if ($index === 1 && ! in_array($parsed->id, self::BUNDLED, true)
+                            && ($this->installed[$directory] ?? null) !== $parsed->version) {
+                            continue;
+                        }
                         $this->autoloader->register($parsed, $directory);
                     } catch (InvalidArgumentException) {
                         continue;
@@ -139,6 +214,10 @@ class PluginRegistry
         }
     }
 
+    /**
+     * @param  array<string, mixed>  $settings
+     * @param  array<int, string>  $permissions
+     */
     public function activate(
         string $slug,
         PluginScope $scope,
@@ -153,11 +232,9 @@ class PluginRegistry
             throw new InvalidArgumentException("Plugin [{$slug}] does not support scope [{$scope->value}].");
         }
 
-        foreach ($permissions as $permission) {
-            if (! is_string($permission) || ! in_array($permission, $manifest->permissions, true)) {
-                $name = is_string($permission) ? $permission : get_debug_type($permission);
-
-                throw new InvalidArgumentException("Plugin [{$slug}] did not request permission [{$name}].");
+        foreach ($permissions as $index => $permission) {
+            if (! in_array($permission, $manifest->permissions, true)) {
+                throw new InvalidArgumentException("Plugin [{$slug}] did not request the permission at index [{$index}].");
             }
         }
 
@@ -173,10 +250,10 @@ class PluginRegistry
             'scope_type' => $scope,
             'scope_id' => $normalizedScopeId,
             'enabled' => true,
-            'settings' => $settings === [] ? null : $settings,
             'permissions' => $permissions === [] ? null : array_values(array_unique($permissions)),
         ]);
-
+        $settings = app(PluginSettings::class)->validate($manifest, $activation, $settings);
+        $activation->settings = $settings ?: null;
         $activation->save();
 
         return $activation;
@@ -187,28 +264,13 @@ class PluginRegistry
         PluginScope $scope,
         int|string|null $scopeId = null,
     ): ?PluginActivation {
-        $plugin = Plugin::query()->where('slug', $slug)->first();
-
-        if (! $plugin) {
-            return null;
-        }
-
-        $normalizedScopeId = $this->normalizeScopeId($scope, $scopeId);
-
-        $activation = PluginActivation::query()
-            ->where('plugin_id', $plugin->id)
-            ->where('scope_key', $scope->scopeKey($normalizedScopeId))
-            ->where('enabled', true)
-            ->first();
-
-        if ($activation || $scope === PluginScope::Global) {
-            return $activation;
-        }
+        $key = $scope->scopeKey($this->normalizeScopeId($scope, $scopeId));
 
         return PluginActivation::query()
-            ->where('plugin_id', $plugin->id)
-            ->where('scope_key', PluginScope::Global->scopeKey())
+            ->whereHas('plugin', fn ($query) => $query->where('slug', $slug))
+            ->whereIn('scope_key', [$key, PluginScope::Global->scopeKey()])
             ->where('enabled', true)
+            ->orderByRaw('CASE WHEN scope_key = ? THEN 0 ELSE 1 END', [$key])
             ->first();
     }
 
@@ -250,7 +312,7 @@ class PluginRegistry
             return null;
         }
 
-        if ($scopeId === null || $scopeId === '') {
+        if (filter_var($scopeId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
             throw new InvalidArgumentException("Scope [{$scope->value}] requires an id.");
         }
 

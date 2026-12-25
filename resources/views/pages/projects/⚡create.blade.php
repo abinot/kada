@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Project;
+use App\Models\Team;
 use App\Support\TeamContext;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
@@ -9,6 +10,16 @@ use Livewire\Component;
 
 new #[Layout('layouts.app')] #[Title('پروژه جدید')] class extends Component
 {
+    public Team $team;
+
+    public function mount(): void
+    {
+        $team = TeamContext::resolve();
+        abort_unless($team, 403);
+        $this->authorize('create', [Project::class, $team]);
+        $this->team = $team;
+    }
+
     #[Validate('required|string|max:255')]
     public string $name = '';
 
@@ -19,8 +30,8 @@ new #[Layout('layouts.app')] #[Title('پروژه جدید')] class extends Compo
     {
         $this->validate();
 
-        $team = TeamContext::resolve();
-        abort_if(! $team, 403);
+        $team = $this->team;
+        $this->authorize('create', [Project::class, $team]);
 
         $project = Project::create([
             'team_id' => $team->id,
@@ -36,10 +47,6 @@ new #[Layout('layouts.app')] #[Title('پروژه جدید')] class extends Compo
         ], navigate: true);
     }
 
-    public function with(): array
-    {
-        return ['team' => TeamContext::resolve()];
-    }
 };
 ?>
 

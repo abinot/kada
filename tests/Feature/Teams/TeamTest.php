@@ -31,8 +31,6 @@ test('teams can be created', function () {
     ]);
 });
 
-
-
 test('team edit page can be rendered', function () {
     $user = User::factory()->create();
     $team = Team::factory()->create();

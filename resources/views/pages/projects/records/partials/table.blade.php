@@ -65,6 +65,7 @@
                         </th>
                     @endforeach
 
+                    <x-plugin-hook name="records.table.header" :context="['project' => $project, 'team' => $team, 'records' => $this->records->getCollection()]" />
                     <th class="whitespace-nowrap px-3 py-2 text-start text-xs font-medium text-neutral-500">
                         <button type="button" wire:click="sort('created_at')" class="flex items-center gap-1 hover:text-neutral-900 dark:hover:text-neutral-100">
                             ایجاد
@@ -89,7 +90,11 @@
 
             <tbody class="divide-y divide-zinc-200 dark:divide-zinc-700">
                 @foreach ($this->records as $record)
-                    @php $isSelected = in_array((string) $record->id, $selectedRecords); @endphp
+                    @php
+                        $isSelected = in_array((string) $record->id, $selectedRecords);
+                        $rights = $this->recordRights[$record->id] ?? ['edit' => false, 'delete' => false];
+                        $rootsByKey = $record->rootValues->groupBy('key');
+                    @endphp
 
                     <tr wire:key="record-row-{{ $record->id }}" class="{{ $isSelected ? 'bg-zinc-100/70 dark:bg-zinc-800/60' : '' }}">
                         <td class="px-3 py-2 align-top">
@@ -107,6 +112,9 @@
                         </td>
 
                         <td class="px-3 py-2 align-top">
+                            @if ($showTrash)
+                                {{ $record->title ?: '—' }}
+                            @else
                             <a
                                 href="{{ route('projects.records.show', [
                                     'current_team' => $team,
@@ -118,33 +126,16 @@
                             >
                                 {{ $record->title ?: '—' }}
                             </a>
+                            @endif
                         </td>
 
                         @foreach ($columns as $column)
-                            @php
-                                $rootValue = $record->rootValueAt($column['key'], $column['occurrence']);
-                                $value = $rootValue?->typedValue();
-                            @endphp
-
                             <td class="max-w-[260px] px-3 py-2 align-top" wire:key="cell-{{ $record->id }}-{{ $column['id'] }}">
-                                @if (is_null($value) || $value === '')
-                                    <span class="text-neutral-400">—</span>
-                                @elseif (is_bool($value))
-                                    @if ($value)
-                                        <flux:badge color="green" size="sm">بله</flux:badge>
-                                    @else
-                                        <flux:badge color="zinc" size="sm">خیر</flux:badge>
-                                    @endif
-                                @elseif ($value instanceof \DateTimeInterface)
-                                    <span class="whitespace-nowrap text-xs">{{ $value->format($value->format('H:i:s') === '00:00:00' ? 'Y-m-d' : 'Y-m-d H:i') }}</span>
-                                @elseif (is_array($value))
-                                    <span dir="ltr" class="block truncate text-xs">{{ json_encode($value, JSON_UNESCAPED_UNICODE) }}</span>
-                                @else
-                                    <span class="break-words">{{ $value }}</span>
-                                @endif
+                                @include('pages.projects.records.partials.field-value', ['field' => $rootsByKey->get($column['key'])?->get($column['occurrence'])])
                             </td>
                         @endforeach
 
+                        <x-plugin-hook name="records.table.cell" :context="['record' => $record, 'project' => $project, 'team' => $team]" />
                         <td class="whitespace-nowrap px-3 py-2 align-top text-xs text-neutral-500">
                             {{ $record->created_at->toDateString() }}
                         </td>
@@ -188,6 +179,7 @@
                         <td class="px-3 py-2 align-top">
                             <div class="flex justify-end gap-1">
                                 @if ($showTrash)
+                                    @if ($rights['edit'])
                                     <flux:button
                                         size="sm"
                                         variant="ghost"
@@ -196,7 +188,9 @@
                                         title="بازیابی"
                                         aria-label="بازیابی رکورد {{ $record->title ?: '#'.$record->id }}"
                                     />
+                                    @endif
                                 @else
+                                    <x-plugin-hook name="records.actions" :context="['record' => $record, 'project' => $project, 'team' => $team]" />
                                     <flux:button
                                         :href="route('projects.records.show', [
                                             'current_team' => $team,
@@ -210,8 +204,9 @@
                                         aria-label="مشاهده رکورد {{ $record->title ?: '#'.$record->id }}"
                                         wire:navigate
                                     />
+                                    @if ($rights['edit'])
                                     <flux:button
-                                        :href="route('projects.records.edit', [
+                                        :href="route(($rights['framework'] ?? false) ? 'framework.records.edit' : 'projects.records.edit', [
                                             'current_team' => $team,
                                             'project' => $project,
                                             'record' => $record,
@@ -223,6 +218,8 @@
                                         aria-label="ویرایش رکورد {{ $record->title ?: '#'.$record->id }}"
                                         wire:navigate
                                     />
+                                    @endif
+                                    @if ($rights['delete'])
                                     <button
                                         type="button"
                                         wire:click="openDeleteModal({{ $record->id }})"
@@ -232,6 +229,7 @@
                                     >
                                         <flux:icon name="trash" class="size-4" />
                                     </button>
+                                    @endif
                                 @endif
                             </div>
                         </td>

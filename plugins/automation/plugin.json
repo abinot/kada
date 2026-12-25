@@ -1,0 +1,31 @@
+{
+    "id": "automation",
+    "name": "خودکارسازی",
+    "type": "plugin",
+    "version": "1.0.0",
+    "provider": "Plugins\\Automation\\Main",
+    "scopes": ["team"],
+    "official": true,
+    "description": "پس از ثبت تغییرات، شرط‌ها را به ترتیب بررسی و اقدام‌های مجاز را اجرا کنید.",
+    "permissions": ["records.read", "records.update", "records.create", "notifications.send", "connector.send"],
+    "permission_labels": {"notifications.send": "ارسال اعلان", "connector.send": "درخواست وب‌هوک"},
+    "settings": {
+        "show_column": {"label": "نمایش آخرین اجرای قانون در جدول", "type": "boolean", "default": true},
+        "rules": {
+            "label": "قانون", "type": "list", "default": [], "max": 20,
+            "help": "برای شرط، کلید اولین مقدار ریشه یا title و note را بنویسید. اعلان و وب‌هوک به افزونهٔ فعال و مجوز همان اقدام نیاز دارند. تغییر خودکار، قانون دیگری را دوباره فراخوانی نمی‌کند.",
+            "fields": {
+                "name": {"label": "نام قانون", "type": "string", "max": 80, "required": true},
+                "project": {"label": "پروژه", "type": "project", "required": true},
+                "event": {"label": "رویداد", "type": "select", "default": "created", "required": true, "options": {"created": "ایجاد", "updated": "ویرایش", "bulk_updated": "ویرایش گروهی", "imported": "ورود از فایل", "framework_applied": "اعمال چهارچوب", "restored": "بازیابی", "version_restored": "بازیابی نسخه", "any": "همهٔ تغییرات"}},
+                "field": {"label": "کلید شرط", "type": "string", "max": 105},
+                "operator": {"label": "شرط", "type": "select", "default": "always", "required": true, "options": {"always": "بدون شرط", "changed": "تغییر کرده", "empty": "خالی است", "equals": "برابر", "not_equals": "نابرابر", "contains": "شامل", "gt": "بزرگ‌تر", "lt": "کوچک‌تر"}},
+                "expected": {"label": "مقدار مقایسه", "type": "string"},
+                "action": {"label": "اقدام", "type": "select", "default": "set_field", "required": true, "options": {"set_field": "ثبت فیلد متنی", "set_title": "تغییر عنوان", "set_note": "تغییر یادداشت", "create_record": "ساخت رکورد پیگیری در همین پروژه", "notify": "اعلان به انجام‌دهنده", "notify_creator": "اعلان به سازنده", "webhook": "ارسال وب‌هوک"}},
+                "target": {"label": "کلید فیلد متنی مقصد", "type": "string", "max": 100},
+                "value": {"label": "مقدار جدید یا متن اعلان", "type": "string", "max": 255},
+                "enabled": {"label": "قانون فعال است", "type": "boolean", "default": true, "required": true}
+            }
+        }
+    }
+}

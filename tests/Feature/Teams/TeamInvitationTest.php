@@ -67,6 +67,19 @@ test('team invitations can be cancelled by owner', function () {
     ]);
 });
 
+test('a stale cancel dialog cannot erase an accepted invitation', function () {
+    $owner = User::factory()->create();
+    $team = $owner->personalTeam();
+    $invitation = TeamInvitation::factory()->create(['team_id' => $team->id, 'invited_by' => $owner->id]);
+    $this->actingAs($owner);
+    $dialog = Livewire::test('pages::teams.cancel-invitation-modal', ['team' => $team])
+        ->set('invitationCode', $invitation->code);
+
+    $invitation->update(['accepted_at' => now()]);
+    $dialog->call('cancelInvitation')->assertNotFound();
+    expect($invitation->fresh()->isAccepted())->toBeTrue();
+});
+
 test('team invitations can be accepted', function () {
     $owner = User::factory()->create();
     $invitedUser = User::factory()->create(['phone' => '09123333333']);

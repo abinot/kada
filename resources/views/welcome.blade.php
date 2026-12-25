@@ -15,7 +15,7 @@
 
                 <nav class="flex items-center gap-2">
                     @auth
-                        <flux:button href="{{ route('khoneh') }}" size="sm" variant="primary">
+                        <flux:button href="{{ route('khoneh.dashboard') }}" size="sm" variant="primary">
                             ورود به میزکار
                         </flux:button>
                     @else
@@ -41,7 +41,7 @@
 
                 <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
                     @auth
-                        <flux:button href="{{ route('khoneh') }}" variant="primary" icon="layout-grid">
+                        <flux:button href="{{ route('khoneh.dashboard') }}" variant="primary" icon="layout-grid">
                             رفتن به میزکارها
                         </flux:button>
                     @else

@@ -42,6 +42,7 @@ it('adds only plugin_slug to record_values for plugin storage and defines no per
         'value_number',
         'value_date',
         'value_boolean',
+        'attachment_token',
         'sort_order',
         'kind',
         'plugin_slug',
@@ -49,7 +50,11 @@ it('adds only plugin_slug to record_values for plugin storage and defines no per
         'updated_at',
     ])->and(Schema::hasTable('reminders'))->toBeFalse()
         ->and(Schema::hasTable('framework_templates'))->toBeFalse()
-        ->and(Schema::hasTable('plugin_records'))->toBeFalse();
+        ->and(Schema::hasTable('plugin_records'))->toBeFalse()
+        ->and(Schema::hasTable('automation_rules'))->toBeFalse()
+        ->and(Schema::hasTable('reports'))->toBeFalse()
+        ->and(Schema::hasTable('connector_requests'))->toBeFalse()
+        ->and(Schema::hasTable('plugin_notifications'))->toBeFalse();
 });
 
 it('stores plugin data in shared record_values with plugin attribution and keeps core data separate', function () {

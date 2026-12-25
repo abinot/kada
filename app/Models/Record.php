@@ -2,7 +2,9 @@
 
 namespace App\Models;
 
+use App\Services\RecordFormula;
 use Database\Factories\RecordFactory;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -10,6 +12,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 
 class Record extends Model
 {
@@ -25,6 +32,7 @@ class Record extends Model
         'import_source',
     ];
 
+    /** @return list<string> */
     public function uniqueIds(): array
     {
         return ['uuid'];
@@ -39,6 +47,8 @@ class Record extends Model
 
     /**
      * پروژه‌هایی که این رکورد در آن‌ها حضور دارد
+     *
+     * @return BelongsToMany<Project, $this>
      */
     public function projects(): BelongsToMany
     {
@@ -49,6 +59,8 @@ class Record extends Model
 
     /**
      * همه‌ی مقادیر عادی رکورد (ریشه + فرزندان) — بدون داده‌ی افزونه‌ها
+     *
+     * @return HasMany<RecordValue, $this>
      */
     public function values(): HasMany
     {
@@ -57,6 +69,8 @@ class Record extends Model
 
     /**
      * داده‌های متعلق به یک افزونه در همین جدول مشترک
+     *
+     * @return HasMany<RecordValue, $this>
      */
     public function pluginValues(string $pluginSlug): HasMany
     {
@@ -65,6 +79,8 @@ class Record extends Model
 
     /**
      * فقط ریشه‌ها (والد ندارند)
+     *
+     * @return HasMany<RecordValue, $this>
      */
     public function rootValues(): HasMany
     {
@@ -74,35 +90,83 @@ class Record extends Model
             ->orderBy('id');
     }
 
+    /** @return BelongsTo<User, $this> */
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');
     }
 
+    /** @return HasMany<RecordHistory, $this> */
     public function histories(): HasMany
     {
         return $this->hasMany(RecordHistory::class)->orderBy('id');
     }
 
+    /** @return Collection<int, RecordValue> */
+    public function valueTree(): Collection
+    {
+        $grouped = $this->values->sortBy([['sort_order', 'asc'], ['id', 'asc']])->groupBy('parent_id');
+        foreach ($this->values as $node) {
+            $node->setRelation('children', $grouped->get($node->id, new Collection));
+        }
+
+        return $grouped->get('', new Collection);
+    }
+
     /**
-     * @return array{title: string|null, note: string|null, data: array<string, mixed>}
+     * Parent positions (rather than database ids) keep the tree restorable after edits.
+     *
+     * @return array{title: ?string, note: ?string, rows: list<array<string, mixed>>, data: array<string, mixed>}
      */
     public function historySnapshot(): array
     {
-        $this->unsetRelation('values');
-        $this->unsetRelation('rootValues');
+        $this->unsetRelation('values')->unsetRelation('rootValues');
+        $rows = [];
+        $walk = function (RecordValue $node, ?int $parent = null) use (&$walk, &$rows): void {
+            $index = count($rows);
+            $row = [
+                'key' => $node->key, 'parent' => $parent, 'type' => $node->value_type,
+                'value' => $node->formValue(), 'sort_order' => $node->sort_order,
+                'kind' => $node->kind, 'label' => $node->label,
+            ];
+            if ($node->value_type === 'formula') {
+                $row['result'] = $node->value_number;
+            }
+            if ($node->attachment_token) {
+                $row['token'] = $node->attachment_token;
+            }
+            $rows[] = $row;
+            foreach ($node->children as $child) {
+                $walk($child, $index);
+            }
+        };
+        foreach ($this->valueTree() as $root) {
+            $walk($root);
+        }
 
         return [
             'title' => $this->title,
             'note' => $this->note,
-            'data' => $this->flatData,
+            'rows' => $rows,
+            'data' => array_map(fn (array $row): mixed => $row['value'], RecordHistory::indexedRows($rows)),
         ];
+    }
+
+    public function completeInitialHistory(): void
+    {
+        $initial = $this->histories()->reorder('id', 'desc')->first();
+        if ($initial && in_array($initial->action, ['created', 'imported'], true) && $initial->snapshot === null) {
+            $snapshot = $this->historySnapshot();
+            unset($snapshot['data']);
+            $initial->update(['snapshot' => $snapshot, 'changes' => RecordHistory::diff([], $snapshot)]);
+        }
     }
 
     /**
      * @param  array<string, mixed>  $changes
+     * @param  array<string, mixed>|null  $snapshot
      */
-    public function logHistory(string $action, array $changes = [], ?User $user = null): ?RecordHistory
+    public function logHistory(string $action, array $changes = [], ?User $user = null, ?array $snapshot = null): ?RecordHistory
     {
         if (! $this->exists) {
             return null;
@@ -121,52 +185,68 @@ class Record extends Model
             $userName = User::query()->whereKey($userId)->value('name');
         }
 
+        unset($snapshot['data']);
+
         return $this->histories()->create([
             'user_id' => $userId,
             'user_name' => $userName ?: 'سیستم',
             'action' => $action,
             'changes' => $changes,
+            'snapshot' => $snapshot,
             'created_at' => now(),
         ]);
     }
 
     /**
-     * @param  array{title: string|null, note: string|null, data: array<string, mixed>}  $before
+     * @param  array{title: ?string, note: ?string, rows: list<array<string, mixed>>, data: array<string, mixed>}  $before
+     * @param  array<string, array{old: mixed, new: mixed}>  $additionalChanges
      */
-    public function logChanges(array $before, string $action = 'updated', ?User $user = null): ?RecordHistory
+    public function logChanges(array $before, string $action = 'updated', ?User $user = null, array $additionalChanges = []): ?RecordHistory
     {
         $after = $this->historySnapshot();
-        $changes = [];
-
-        foreach (['title', 'note'] as $field) {
-            $old = $before[$field] ?? null;
-            $new = $after[$field] ?? null;
-
-            if ($old !== $new) {
-                $changes[$field] = ['old' => $old, 'new' => $new];
-            }
-        }
-
-        $beforeData = $before['data'] ?? [];
-        $afterData = $after['data'] ?? [];
-        $keys = array_values(array_unique(array_merge(array_keys($beforeData), array_keys($afterData))));
-
-        foreach ($keys as $key) {
-            $oldExists = array_key_exists($key, $beforeData);
-            $newExists = array_key_exists($key, $afterData);
-            $old = $oldExists ? $beforeData[$key] : null;
-            $new = $newExists ? $afterData[$key] : null;
-
-            if ($oldExists !== $newExists || $old !== $new) {
-                $changes['data.'.$key] = ['old' => $old, 'new' => $new];
-            }
-        }
+        $changes = RecordHistory::diff($before, $after) + $additionalChanges;
 
         if ($changes === []) {
             return null;
         }
 
-        return $this->logHistory($action, $changes, $user);
+        $previous = $this->histories()->reorder('id', 'desc')->first();
+        unset($before['data']);
+        if ($previous && ! $previous->snapshot && in_array($previous->action, ['created', 'imported'], true)
+            && ($previous->changes['title']['new'] ?? null) === $before['title']
+            && ($previous->changes['note']['new'] ?? null) === $before['note']) {
+            $previous->update(['snapshot' => $before]);
+        } elseif (! $previous?->snapshot || $previous->snapshot != $before) {
+            $this->logHistory('baseline', [], $user, $before);
+        }
+
+        return $this->logHistory($action, $changes, $user, $after);
+    }
+
+    /** @return array<string, list<int|string>> */
+    public function numericFields(): array
+    {
+        $fields = [];
+        foreach ($this->values as $node) {
+            if ($node->isRoot() && in_array($node->value_type, ['integer', 'decimal'], true) && $node->value_number !== null) {
+                $fields[$node->key][] = $node->typedValue();
+            }
+        }
+
+        return $fields;
+    }
+
+    public function recalculateFormulas(): void
+    {
+        $this->unsetRelation('values');
+        $numbers = $this->numericFields();
+        foreach ($this->values->where('value_type', 'formula') as $node) {
+            try {
+                $node->update(['value_number' => (new RecordFormula)->evaluate((string) $node->value_text, $numbers)]);
+            } catch (InvalidArgumentException $exception) {
+                throw ValidationException::withMessages(['formula' => $node->key.': '.$exception->getMessage()]);
+            }
+        }
     }
 
     // ---------- API داده ----------
@@ -184,45 +264,17 @@ class Record extends Model
      *   ],
      *   'age' => 30,
      * ]
+     *
+     * @return array<string, mixed>
      */
     public function getDataAttribute(): array
     {
-        if ($this->relationLoaded('values')) {
-            $grouped = $this->values
-                ->sortBy(fn (RecordValue $value): array => [$value->sort_order, $value->id])
-                ->groupBy(fn (RecordValue $value): string => $value->parent_id === null ? 'root' : (string) $value->parent_id);
-
-            $build = function (RecordValue $node) use (&$build, $grouped): mixed {
-                $children = $grouped->get((string) $node->id);
-                $value = $node->typedValue();
-
-                if (! $children || $children->isEmpty()) {
-                    return $value;
-                }
-
-                $array = ['value' => $value];
-
-                foreach ($children as $child) {
-                    $array[$child->key] = $build($child);
-                }
-
-                return $array;
-            };
-
-            $result = [];
-
-            foreach ($grouped->get('root', collect()) as $root) {
-                $result[$root->key] = $build($root);
-            }
-
-            return $result;
+        $grouped = [];
+        foreach ($this->valueTree() as $root) {
+            $grouped[$root->key][] = $this->nodeToArray($root);
         }
 
-        $roots = $this->rootValues()->with('descendants')->get();
-
-        return $roots->mapWithKeys(function (RecordValue $root) {
-            return [$root->key => $this->nodeToArray($root)];
-        })->all();
+        return array_map(static fn (array $values): mixed => count($values) > 1 ? $values : $values[0], $grouped);
     }
 
     /**
@@ -230,13 +282,18 @@ class Record extends Model
      * استفاده: $record->flatData
      *
      * خروجی: ['name' => 'رضا', 'name.prefix_name' => 'دکتر']
+     *
+     * @return array<string, mixed>
      */
     public function getFlatDataAttribute(): array
     {
         $result = [];
-
-        foreach ($this->rootValues as $root) {
-            $result = array_merge($result, $root->flattenTree());
+        $counts = [];
+        foreach ($this->valueTree() as $root) {
+            foreach ($root->flattenTree() as $key => $value) {
+                $occurrence = $counts[$key] = ($counts[$key] ?? 0) + 1;
+                $result[$key.($occurrence > 1 ? '#'.$occurrence : '')] = $value;
+            }
         }
 
         return $result;
@@ -276,8 +333,8 @@ class Record extends Model
     {
         $occurrence = max(0, $occurrence);
 
-        if ($this->relationLoaded('values')) {
-            $roots = $this->values
+        if ($this->relationLoaded('values') || $this->relationLoaded('rootValues')) {
+            $roots = ($this->relationLoaded('values') ? $this->values : $this->rootValues)
                 ->whereNull('parent_id')
                 ->where('key', $key)
                 ->sortBy(fn (RecordValue $value) => [$value->sort_order, $value->id])
@@ -299,6 +356,7 @@ class Record extends Model
      */
     public function setValue(string $path, mixed $value, string $type = 'auto'): self
     {
+        $this->unsetRelation('values')->unsetRelation('rootValues');
         $parts = explode('.', $path);
 
         $parentId = null;
@@ -307,14 +365,14 @@ class Record extends Model
 
             $existing = $this->values()
                 ->where('parent_id', $parentId)
-                ->where('key', $part)
+                ->where('key', $part)->orderBy('sort_order')->orderBy('id')
                 ->first();
 
             if ($isLast) {
                 if ($existing) {
                     $existing->updateValue($value, $type);
                 } else {
-                    $node = $this->values()->create([
+                    $node = $this->values()->make([
                         'parent_id' => $parentId,
                         'key' => $part,
                         'value_type' => $type !== 'auto' ? $type : $this->detectType($value),
@@ -340,9 +398,12 @@ class Record extends Model
      * همگام‌سازی همه‌ی مقادیر با آرایه
      * استفاده: $record->syncValues(['name' => 'علی', 'age' => 30])
      *          $record->syncValues(['name' => ['value' => 'علی', 'prefix_name' => 'دکتر']])
+     *
+     * @param  array<string, mixed>  $data
      */
     public function syncValues(array $data, ?int $parentId = null): void
     {
+        $this->unsetRelation('values')->unsetRelation('rootValues');
         foreach ($data as $key => $value) {
             // آیا مقدار خالی است؟
             $isEmpty = $value === null || $value === '' || $value === [];
@@ -371,7 +432,7 @@ class Record extends Model
                 unset($children['value']);
 
                 // اگر فرزندی نماند و مقدار هم خالی است، کل node را حذف کن
-                if (empty($children) && (! isset($value['value']) || $value['value'] === null || $value['value'] === '')) {
+                if (empty($children) && (! isset($value['value']) || $value['value'] === '')) {
                     $node->delete();
 
                     continue;
@@ -402,7 +463,7 @@ class Record extends Model
             if ($node) {
                 $node->updateValue($value);
             } else {
-                $this->values()->create([
+                $this->values()->make([
                     'parent_id' => $parentId,
                     'key' => $key,
                     'value_type' => $this->detectType($value),
@@ -420,6 +481,7 @@ class Record extends Model
     public function syncRows(array $rows): void
     {
         $order = 0;
+        $formulas = [];
 
         foreach ($rows as $row) {
             $key = trim((string) ($row['key'] ?? ''));
@@ -431,16 +493,24 @@ class Record extends Model
 
             $type = (string) ($row['type'] ?? 'auto');
 
-            $node = $this->values()->create([
+            $node = $this->values()->make([
                 'parent_id' => null,
                 'key' => $key,
                 'value_type' => 'string',
                 'sort_order' => $order++,
             ]);
 
-            $node->updateValue($value, $type);
+            if ($type === 'formula') {
+                $formulas[] = [$node, $value];
+            } else {
+                $node->updateValue($value, $type);
+            }
         }
 
+        $this->unsetRelation('values')->unsetRelation('rootValues');
+        foreach ($formulas as [$node, $value]) {
+            $node->setRelation('record', $this)->updateValue($value, 'formula');
+        }
         $this->unsetRelation('values');
     }
 
@@ -467,6 +537,7 @@ class Record extends Model
         }
 
         $current->delete();
+        $this->unsetRelation('values')->unsetRelation('rootValues');
     }
 
     // ---------- internal ----------
@@ -495,6 +566,8 @@ class Record extends Model
     /**
      * تشخیص اینکه آرایه یک مقدار typed است یا مجموعه فرزندان
      * (مثلاً value_type=json یک آرایه ذخیره می‌کند)
+     *
+     * @param  array<mixed>  $value
      */
     protected function isTypedArray(array $value): bool
     {
@@ -517,13 +590,21 @@ class Record extends Model
 
     protected static function booted(): void
     {
-        static::creating(function (Record $record) {
+        static::forceDeleted(function (Record $record): void {
+            if (! Str::isUuid($record->uuid)) {
+                return;
+            }
+            $directory = 'record-files/'.$record->uuid;
+            DB::afterCommit(static fn (): bool => Storage::disk('local')->deleteDirectory($directory));
+        });
+
+        static::creating(function (Record $record): void {
             if (empty($record->created_by) && auth()->check()) {
-                $record->created_by = auth()->id();
+                $record->creator()->associate(auth()->user());
             }
         });
 
-        static::created(function (Record $record) {
+        static::created(function (Record $record): void {
             $changes = [];
 
             foreach (['title', 'note'] as $field) {
@@ -538,6 +619,7 @@ class Record extends Model
         });
     }
 
+    /** @return BelongsTo<ImportBatch, $this> */
     public function importBatch(): BelongsTo
     {
         return $this->belongsTo(ImportBatch::class);

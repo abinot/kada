@@ -13,6 +13,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Livewire;
 use Modules\Plugins\Livewire\PluginManagerPanel;
 use Plugins\Framework\FrameworkService;
+use Plugins\Framework\Livewire\TemplateManager;
 
 uses(RefreshDatabase::class);
 
@@ -36,6 +37,22 @@ it('renders the plugin management page for team admins and shows installed plugi
     $this->get(route('khoneh', ['current_team' => $this->team]))
         ->assertOk()
         ->assertSee('مدیریت افزونه‌ها');
+});
+
+it('applies validated workspace defaults to new frameworks without re-enabling a disabled plugin', function () {
+    $panel = Livewire::test(PluginManagerPanel::class)
+        ->call('openSettings', 'framework')->assertSee('حالت پیش‌فرض چهارچوب جدید')
+        ->set('settings.default_mode', 'strict')->set('settings.days_before', '3')
+        ->set('settings.interval_days', 0)->call('saveSettings')->assertHasErrors('settings.interval_days')
+        ->set('settings.interval_days', '2')->call('saveSettings')->assertHasNoErrors();
+
+    Livewire::test(TemplateManager::class)->assertSet('mode', 'strict')
+        ->assertSet('reminderDaysBefore', 3)->assertSet('reminderIntervalDays', 2)
+        ->call('addReminder')->assertSet('additionalReminders.0.interval_days', 2);
+
+    $panel->call('toggleActivation', 'framework');
+    Livewire::test(TemplateManager::class)->assertSet('templates', [])->assertSee('فعال نیست');
+    expect(app(PluginManager::class)->isEnabledFor('framework', PluginScope::Team, $this->team->id))->toBeFalse();
 });
 
 it('shows official mandatory badges, Persian permission labels and saves advanced settings JSON', function () {

@@ -1,0 +1,15 @@
+{
+    "id": "notifications",
+    "name": "اعلان‌های میزکار",
+    "type": "plugin",
+    "version": "1.0.0",
+    "scopes": ["team"],
+    "official": true,
+    "provider": "Plugins\\Notifications\\Main",
+    "description": "ارسال اعلان برای اقدام‌های خودکار و تغییرات رکورد در مرکز اعلان‌ها",
+    "permissions": ["notifications.send"],
+    "permission_labels": {"notifications.send": "ارسال اعلان به اعضای مجاز"},
+    "settings": {
+        "notify_creator": {"type": "boolean", "default": false, "label": "وقتی عضو دیگری رکورد را ویرایش کرد به سازنده اطلاع بده"}
+    }
+}

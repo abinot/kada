@@ -175,7 +175,7 @@ class OtpAuthController
 
         $pending = $request->session()->get('otp_session');
 
-        if (! is_array($pending) || empty($pending['challenge_id'])) {
+        if (! is_array($pending) || ! is_int($pending['challenge_id'] ?? null)) {
             return redirect()->route('login');
         }
 
@@ -256,7 +256,7 @@ class OtpAuthController
     {
         $pending = $request->session()->get('otp_session');
 
-        if (! is_array($pending) || empty($pending['phone'])) {
+        if (! is_array($pending) || empty($pending['phone']) || ! is_int($pending['challenge_id'] ?? null)) {
             return redirect()->route('login');
         }
 
@@ -315,11 +315,13 @@ class OtpAuthController
         RateLimiter::hit($key, 60);
     }
 
+    /** @return array{code: string, teamName: string}|null */
     private function teamInvitation(Request $request): ?array
     {
         return $this->teamInvitationFromCode($request->query('invitation'));
     }
 
+    /** @return array{code: string, teamName: string}|null */
     private function teamInvitationFromCode(mixed $code): ?array
     {
         if (! is_string($code) || $code === '') {

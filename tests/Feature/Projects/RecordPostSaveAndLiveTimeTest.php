@@ -63,7 +63,7 @@ it('supports staying on the saved record or preparing an empty new record form',
     $first->assertRedirect(route('projects.records.show', [
         'current_team' => $this->team,
         'project' => $this->project,
-        'record' => $saved->id,
+        'record' => $saved->uuid,
     ]));
 
     $second = Livewire::test('pages::projects.records.create', ['project' => $this->project])

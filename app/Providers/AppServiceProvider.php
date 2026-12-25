@@ -5,6 +5,8 @@ namespace App\Providers;
 use App\Core\Plugins\PluginAutoloader;
 use App\Core\Plugins\PluginHooks;
 use App\Core\Plugins\PluginRegistry;
+use App\Core\Plugins\RecordHistoryBridge;
+use App\Models\RecordHistory;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
@@ -21,6 +23,10 @@ class AppServiceProvider extends ServiceProvider
         $this->app->singleton(PluginAutoloader::class);
         $this->app->singleton(PluginRegistry::class);
         $this->app->singleton(PluginHooks::class);
+        $this->app->scoped(RecordHistoryBridge::class);
+        if (is_file(base_path('plugins/connector/config.php'))) {
+            $this->mergeConfigFrom(base_path('plugins/connector/config.php'), 'kada');
+        }
     }
 
     /**
@@ -30,6 +36,9 @@ class AppServiceProvider extends ServiceProvider
     {
         $this->app->make(PluginRegistry::class)->registerInstalledAutoloaders();
         $this->app->make(PluginRegistry::class)->loadPluginRoutes();
+        RecordHistory::created(static function (RecordHistory $history): void {
+            app(RecordHistoryBridge::class)->created($history);
+        });
         $this->configureDefaults();
     }
 

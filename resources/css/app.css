@@ -3,13 +3,19 @@
 
 @source '../views';
 @source '../../modules/plugins/resources/views';
-@source '../../plugins/framework/resources/views';
-@source '../../plugins/reminder/resources/views';
+@source '../../plugins/*/resources/views';
 @source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
 @source '../../vendor/livewire/flux-pro/stubs/**/*.blade.php';
 @source '../../vendor/livewire/flux/stubs/**/*.blade.php';
 
 @custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+    :where(a, button, summary, [tabindex]):focus-visible {
+        outline: 2px solid currentColor;
+        outline-offset: 3px;
+    }
+}
 
 /* Re-assign Flux's gray of choice... */
 @theme {

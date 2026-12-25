@@ -2,7 +2,7 @@
     "id": "reminder",
     "name": "یادآور",
     "type": "plugin",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "scopes": [
         "global",
         "user",
@@ -23,6 +23,10 @@
     "description": "افزونه یادآور",
     "official": true,
     "mandatory": true,
+    "legacy_settings": true,
+    "settings": {
+        "interval_days": {"type": "integer", "label": "فاصلهٔ پیش‌فرض پیش‌یادآوری‌ها به روز", "min": 1, "max": 365, "help": "برای یادآورهای جدید؛ پیش‌فرض هر روز است."}
+    },
     "permission_labels": {
         "records.read": "خواندن داده",
         "reminders.write": "مدیریت یادآورها"

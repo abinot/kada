@@ -14,7 +14,7 @@
             >
                 مدیریت چهارچوب‌ها
             </flux:button>
-            @if ($record)
+            @if ($record && ! $appliedTemplateId)
                 <flux:button
                     :href="route('projects.records.edit', ['current_team' => $team, 'project' => $project, 'record' => $record])"
                     variant="outline"
@@ -24,7 +24,7 @@
                 >
                     ویرایش آزاد
                 </flux:button>
-            @else
+            @elseif (! $record)
                 <flux:button
                     :href="route('projects.records.create', ['current_team' => $team, 'project' => $project])"
                     variant="outline"
@@ -59,11 +59,23 @@
     @else
         <form wire:submit="save" class="space-y-6">
             <flux:card class="space-y-4">
-                <flux:select wire:model.live="templateId" label="چهارچوب">
-                    @foreach ($templates as $template)
-                        <flux:select.option value="{{ $template['id'] }}">{{ $template['name'] }}</flux:select.option>
-                    @endforeach
-                </flux:select>
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <flux:select wire:model.live="templateId" label="چهارچوب" :disabled="$appliedTemplateId !== null">
+                        @foreach ($templates as $template)
+                            <flux:select.option wire:key="template-option-{{ $template['id'] }}" value="{{ $template['id'] }}">{{ $template['name'] }}</flux:select.option>
+                        @endforeach
+                    </flux:select>
+                    @if ($this->statusOptions !== [])
+                        <div class="space-y-1" wire:key="workflow-{{ $templateId }}">
+                            <flux:select wire:model.live="status" label="وضعیت رکورد" :disabled="count($this->statusOptions) === 1">
+                                @foreach ($this->statusOptions as $option)
+                                    <flux:select.option wire:key="status-{{ $loop->index }}" :value="$option">{{ $option }}</flux:select.option>
+                                @endforeach
+                            </flux:select>
+                            <flux:text class="text-xs">{{ $currentStatus ? 'فقط تغییرهای مجاز از وضعیت «'.$currentStatus.'» نمایش داده می‌شوند.' : 'رکورد از وضعیت آغازین گردش کار شروع می‌شود.' }}</flux:text>
+                        </div>
+                    @endif
+                </div>
 
                 @if ($formError !== '')
                     <div class="rounded-lg border border-red-200 bg-red-50 dark:bg-red-900/10 p-3">
@@ -93,7 +105,7 @@
                 <flux:card class="space-y-4">
                     <flux:heading size="sm">مقادیر «{{ $template['name'] }}»</flux:heading>
 
-                    @foreach ($template['fields'] as $field)
+                    @foreach ($this->visibleFields as $field)
                         @php
                             $key = $field['key'];
                             $type = $field['type'];
@@ -101,17 +113,34 @@
                             $suggestions = $this->suggestions[$key] ?? [];
                         @endphp
 
-                        <div class="space-y-2" wire:key="field-{{ $key }}">
-                            @if ($type === 'boolean')
-                                <flux:switch wire:model="values.{{ $key }}" :label="$label" />
+                        <div class="space-y-2" wire:key="field-{{ $templateId }}-{{ $key }}">
+                            @if ($type === 'boolean' && ($field['required'] || $field['required_if']))
+                                <flux:select wire:model.live="values.{{ $key }}" :label="$label">
+                                    <flux:select.option value="">انتخاب کنید</flux:select.option>
+                                    <flux:select.option value="1">بله</flux:select.option>
+                                    <flux:select.option value="0">خیر</flux:select.option>
+                                </flux:select>
+                            @elseif ($type === 'boolean')
+                                <flux:switch wire:model.live="values.{{ $key }}" :label="$label" />
+                            @elseif ($field['allowed'] !== [] && in_array($type, ['string', 'integer', 'decimal'], true))
+                                <flux:select wire:model.live="values.{{ $key }}" :label="$label">
+                                    <flux:select.option value="">انتخاب کنید</flux:select.option>
+                                    @foreach ($field['allowed'] as $option)
+                                        <flux:select.option wire:key="allowed-{{ $key }}-{{ $loop->index }}" :value="$option">{{ $option }}</flux:select.option>
+                                    @endforeach
+                                </flux:select>
                             @elseif ($type === 'text')
-                                <flux:textarea wire:model="values.{{ $key }}" :label="$label" rows="3" />
+                                <flux:textarea wire:model.live.blur="values.{{ $key }}" :label="$label" rows="3" :minlength="$field['min_length']" :maxlength="$field['max_length']" />
                             @elseif ($type === 'json')
-                                <flux:textarea wire:model="values.{{ $key }}" :label="$label" rows="3" placeholder='{"a": 1}' />
+                                <flux:textarea wire:model.live.blur="values.{{ $key }}" :label="$label" rows="3" placeholder='{"a": 1}' />
                             @else
                                 <flux:input
-                                    wire:model="values.{{ $key }}"
+                                    wire:model.live.debounce.350ms="values.{{ $key }}"
                                     :label="$label"
+                                    :minlength="$field['min_length']"
+                                    :maxlength="$field['max_length']"
+                                    :min="$type === 'datetime' ? str_replace(' ', 'T', $field['min'] ?? '') : $field['min']"
+                                    :max="$type === 'datetime' ? str_replace(' ', 'T', $field['max'] ?? '') : $field['max']"
                                     type="{{ match ($type) {
                                         'integer', 'decimal' => 'number',
                                         'date' => 'date',
@@ -122,6 +151,17 @@
                                 />
                             @endif
 
+                            @if ($field['pattern'] !== null)
+                                <flux:text class="text-xs">الگوی مجاز: <bdi dir="ltr">{{ $field['pattern'] }}</bdi></flux:text>
+                            @endif
+                            @foreach ($template['reminders'] as $reminderConfig)
+                                @if ($reminderConfig['enabled'] && $reminderConfig['due_field'] === $key && (empty($reminderConfig['statuses']) || in_array($status, $reminderConfig['statuses'], true)))
+                                    <flux:text class="text-xs text-amber-700 dark:text-amber-400" wire:key="deadline-{{ $key }}">
+                                        یادآور خودکار: از {{ $reminderConfig['days_before'] }} روز پیش از سررسید، هر {{ $reminderConfig['interval_days'] }} روز تا سررسید
+                                    </flux:text>
+                                @endif
+                            @endforeach
+
                             @error('values.'.$key)
                                 <flux:text class="text-sm text-red-600">{{ $message }}</flux:text>
                             @enderror
@@ -131,6 +171,7 @@
                                     <flux:text class="text-xs text-neutral-500">پیشنهاد:</flux:text>
                                     @foreach ($suggestions as $suggestion)
                                         <flux:button
+                                            wire:key="suggestion-{{ $key }}-{{ $loop->index }}"
                                             type="button"
                                             size="xs"
                                             variant="outline"

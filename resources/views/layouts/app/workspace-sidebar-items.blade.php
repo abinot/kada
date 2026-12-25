@@ -1,8 +1,5 @@
 @php
-    $workspaceTeams = auth()->user()?->teams()
-        ->with(['projects' => fn ($query) => $query->orderBy('name')])
-        ->orderBy('name')
-        ->get() ?? collect();
+    $workspaceTeams ??= auth()->user()->visibleWorkspaces();
 
     $mobile = $mobile ?? false;
 @endphp
@@ -59,7 +56,7 @@
 
     <div class="mt-auto space-y-1 border-t border-zinc-200 pt-3 dark:border-zinc-700">
         <a
-            href="{{ route('khoneh') }}"
+            href="{{ route('khoneh.dashboard') }}"
             @if (! $mobile) wire:navigate @endif
             class="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-700/60"
         >

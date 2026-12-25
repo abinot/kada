@@ -52,3 +52,6 @@ Route::prefix('{current_team}')
     });
 
 require __DIR__.'/settings.php';
+require __DIR__.'/records.php';
+require __DIR__.'/notifications.php';
+require __DIR__.'/operations.php';

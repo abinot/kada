@@ -2,11 +2,13 @@
 
 namespace Database\Factories;
 
+use App\Models\ImportBatch;
 use App\Models\Project;
 use App\Models\Team;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
+/** @extends Factory<ImportBatch> */
 class ImportBatchFactory extends Factory
 {
     public function definition(): array

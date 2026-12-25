@@ -19,8 +19,10 @@ trait EnsuresTeamFramework
         $manager = app(PluginManager::class);
 
         try {
-            if (! Plugin::query()->where('slug', 'framework')->exists()) {
-                $manager->sync();
+            $plugin = Plugin::query()->where('slug', 'framework')->first();
+            if (! $plugin) {
+                $manager->setup();
+                $plugin = Plugin::query()->where('slug', 'framework')->firstOrFail();
             }
         } catch (Throwable) {
             return 'افزونه چهارچوب روی این نصب در دسترس نیست.';
@@ -30,8 +32,9 @@ trait EnsuresTeamFramework
             $role = auth()->user()?->teamRole($team);
             $activation = $manager->activationFor('framework', PluginScope::Team, $team->id);
 
-            if (! $activation && $role && $role->isAtLeast(TeamRole::Admin)) {
-                $manager->activate(
+            if (! $activation && $role?->isAtLeast(TeamRole::Admin)
+                && ! $plugin->activations()->where('scope_key', PluginScope::Team->scopeKey($team->id))->exists()) {
+                $activation = $manager->activate(
                     'framework',
                     PluginScope::Team,
                     $team->id,
@@ -44,7 +47,7 @@ trait EnsuresTeamFramework
         }
 
         foreach ($permissions as $permission) {
-            if (! $manager->allows('framework', $permission, PluginScope::Team, $team->id)) {
+            if (! in_array($permission, $activation?->permissions ?? [], true)) {
                 return 'افزونه چهارچوب برای این تیم فعال نیست یا دسترسی لازم را ندارد.';
             }
         }

@@ -29,15 +29,11 @@ new class extends Component {
 
     public function cancelInvitation(): void
     {
-        $invitation = $this->team->invitations()->where('code', $this->invitationCode)->firstOrFail();
-
-        if ($this->invitationPhone === '') {
-            $this->invitationPhone = $invitation->phone;
-        }
-
         Gate::authorize('cancelInvitation', $this->team);
 
-        $invitation->delete();
+        $cancelled = $this->team->invitations()->where('code', $this->invitationCode)
+            ->whereNull('accepted_at')->delete();
+        abort_unless($cancelled, 404);
 
         $this->dispatch('close-modal', name: $this->modalName);
 

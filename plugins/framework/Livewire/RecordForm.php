@@ -6,25 +6,28 @@ use App\Enums\PluginScope;
 use App\Models\Project;
 use App\Models\Record;
 use App\Models\Team;
+use App\Models\User;
 use App\Support\TeamContext;
 use DateTimeInterface;
 use Flux\Flux;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\View\View;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 use Plugins\Framework\Concerns\EnsuresTeamFramework;
 use Plugins\Framework\FrameworkService;
+use Plugins\Framework\FrameworkWorkflow;
 use Plugins\Reminder\Concerns\HandlesReminderForm;
-use Plugins\Reminder\ReminderService;
-use RuntimeException;
 use Throwable;
 
+/** @property-read array<string, array<string, mixed>> $visibleFields */
 #[Layout('layouts.app')]
 #[Title('ثبت رکورد با چهارچوب')]
 class RecordForm extends Component
@@ -32,12 +35,16 @@ class RecordForm extends Component
     use EnsuresTeamFramework;
     use HandlesReminderForm;
 
+    #[Locked]
     public ?Team $team = null;
 
+    #[Locked]
     public Project $project;
 
+    #[Locked]
     public ?Record $record = null;
 
+    #[Locked]
     public string $accessError = '';
 
     public string $formError = '';
@@ -45,9 +52,21 @@ class RecordForm extends Component
     /**
      * @var array<int, array<string, mixed>>
      */
+    #[Locked]
     public array $templates = [];
 
     public ?int $templateId = null;
+
+    #[Locked]
+    public ?int $appliedTemplateId = null;
+
+    #[Locked]
+    public ?string $currentStatus = null;
+
+    #[Locked]
+    public ?int $revision = null;
+
+    public ?string $status = null;
 
     public string $title = '';
 
@@ -65,35 +84,30 @@ class RecordForm extends Component
         abort_if(! $team, 403);
         abort_if($project->team_id !== $team->id, 404);
 
-        if ($record) {
-            abort_unless(
-                $project->records()->where('records.id', $record->id)->exists(),
-                404,
-            );
+        $this->team = $team;
+        $this->project = $project;
+        $this->record = $record;
+        $this->authorizeForm();
 
-            $this->record = $record;
+        if ($record) {
+            $this->revision = $record->histories()->max('id');
             $this->title = $record->title ?? '';
             $this->note = $record->note ?? '';
         }
 
-        $this->team = $team;
-        $this->project = $project;
         $this->accessError = $this->ensureTeamFrameworkAccess($team, ['frameworks.read', 'frameworks.apply']);
         $this->loadTemplates();
 
         if ($this->record && $this->accessError === '') {
-            try {
-                $applied = app(FrameworkService::class)->appliedTemplate(
-                    $this->record,
-                    PluginScope::Team,
-                    $team->id,
-                );
+            $service = app(FrameworkService::class);
+            $applied = $service->appliedTemplate($this->record, PluginScope::Team, $team->id);
+            if ($applied) {
+                $this->appliedTemplateId = $this->templateId = $applied['id'];
+                $this->currentStatus = $service->status($this->record);
+            } elseif ($service->hasAppliedTemplate($this->record)) {
+                $this->accessError = 'چهارچوب این رکورد در این تیم در دسترس نیست.';
 
-                if ($applied) {
-                    $this->templateId = (int) ($applied['id'] ?? 0) ?: null;
-                }
-            } catch (Throwable) {
-                $this->templateId = null;
+                return;
             }
         }
 
@@ -106,7 +120,24 @@ class RecordForm extends Component
         }
     }
 
-    public function loadTemplates(): void
+    public function hydrate(): void
+    {
+        $this->authorizeForm();
+    }
+
+    private function authorizeForm(): void
+    {
+        Gate::authorize('view', $this->project);
+        abort_unless($this->team?->id === $this->project->team_id, 404);
+        if ($this->record) {
+            abort_unless($this->project->activeRecords()->whereKey($this->record->id)->exists(), 404);
+            Gate::authorize('updateRecord', [$this->project, $this->record]);
+        } else {
+            Gate::authorize('createRecord', $this->project);
+        }
+    }
+
+    private function loadTemplates(): void
     {
         if (! $this->team || $this->accessError !== '') {
             $this->templates = [];
@@ -127,6 +158,13 @@ class RecordForm extends Component
 
     public function updatedTemplateId(): void
     {
+        if ($this->appliedTemplateId !== null && $this->appliedTemplateId !== $this->templateId) {
+            $this->templateId = $this->appliedTemplateId;
+            $this->formError = 'چهارچوب این رکورد قابل تغییر نیست.';
+
+            return;
+        }
+        $this->resetValidation();
         $this->formError = '';
         $this->values = [];
         $this->resetValues();
@@ -134,11 +172,34 @@ class RecordForm extends Component
 
     public function fillValue(string $key, mixed $value): void
     {
-        $this->values[$key] = $value;
+        if (isset($this->visibleFields[$key]) && is_scalar($value)) {
+            $this->values[$key] = $value;
+            unset($this->visibleFields);
+        }
+    }
+
+    /** @return array<string, array<string, mixed>> */
+    #[Computed]
+    public function visibleFields(): array
+    {
+        $template = $this->selectedTemplate();
+
+        return $template ? FrameworkWorkflow::visibleFields($template, $this->values, $this->status) : [];
+    }
+
+    /** @return list<string> */
+    #[Computed]
+    public function statusOptions(): array
+    {
+        $template = $this->selectedTemplate();
+
+        return $template ? FrameworkWorkflow::options($template['workflow'], $this->currentStatus) : [];
     }
 
     public function save(): void
     {
+        $this->authorizeForm();
+        $this->resetValidation();
         $this->formError = '';
 
         if (! $this->team || $this->templateId === null || $this->accessError !== '') {
@@ -149,7 +210,7 @@ class RecordForm extends Component
 
         $template = $this->selectedTemplate();
 
-        if (! $template) {
+        if (! $template || ($this->appliedTemplateId !== null && $this->appliedTemplateId !== $this->templateId)) {
             $this->formError = 'چهارچوب انتخاب‌شده پیدا نشد.';
 
             return;
@@ -162,46 +223,42 @@ class RecordForm extends Component
             return;
         }
 
-        $data = [];
-
-        foreach ($template['fields'] ?? [] as $field) {
-            $key = (string) ($field['key'] ?? '');
-            $type = (string) ($field['type'] ?? 'string');
-            $value = $this->values[$key] ?? null;
-
-            if ($type === 'boolean') {
-                $data[$key] = (bool) $value;
-
-                continue;
-            }
-
-            if ($value === null || (is_string($value) && trim($value) === '')) {
-                if ($this->record) {
-                    $data[$key] = null;
-                }
-
-                continue;
-            }
-
-            $data[$key] = $value;
+        $keys = array_column($template['fields'], 'key');
+        $data = array_intersect_key($this->values, array_flip($keys));
+        if (! $this->record) {
+            $data = array_filter($data, fn (mixed $value): bool => $value !== null && $value !== '');
         }
 
         if ($this->wantsReminder()) {
             $this->validateReminderFields();
+            $selected = $this->team->members()->whereIn('users.id', $this->recipientIds)->get();
+            if (array_diff($this->recipientIds, $selected->modelKeys()) !== [] || $selected->contains(fn (User $user): bool => ! $user->can('view', $this->project))) {
+                $this->addError('recipientIds', 'گیرنده باید به این پروژه دسترسی داشته باشد.');
+
+                return;
+            }
         }
 
         try {
-            if ($this->record) {
-                $record = DB::transaction(function () use ($data): Record {
+            $record = DB::transaction(function () use ($data): Record {
+                if ($this->record) {
+                    $this->record->refreshForUpdate();
+                    if ($this->record->histories()->max('id') !== $this->revision) {
+                        throw ValidationException::withMessages(['__status' => 'رکورد در این فاصله تغییر کرده است. صفحه را تازه کنید و دوباره تلاش کنید.']);
+                    }
                     $before = $this->record->historySnapshot();
 
-                    app(FrameworkService::class)->applyToRecord(
+                    $framework = app(FrameworkService::class);
+                    $framework->applyToRecord(
                         $this->record,
                         $this->templateId,
                         $data,
                         PluginScope::Team,
                         $this->team->id,
                         logHistory: false,
+                        status: $this->status,
+                        project: $this->project,
+                        manualReminder: $this->wantsReminder(),
                     );
 
                     $this->record->update([
@@ -209,35 +266,32 @@ class RecordForm extends Component
                         'note' => trim($this->note) === '' ? null : $this->note,
                     ]);
 
-                    $fresh = $this->record->fresh();
-                    $fresh->logChanges($before, 'framework_applied');
+                    $record = $this->record->fresh();
+                    $record->logChanges($before, 'framework_applied', additionalChanges: FrameworkWorkflow::statusChange(
+                        $this->currentStatus, $framework->status($record),
+                    ));
+                } else {
+                    $record = app(FrameworkService::class)->createRecord(
+                        $this->templateId,
+                        $data,
+                        ['title' => $this->title, 'note' => $this->note],
+                        $this->project,
+                        PluginScope::Team,
+                        $this->team->id,
+                        status: $this->status,
+                        manualReminder: $this->wantsReminder(),
+                    );
+                }
 
-                    return $fresh;
-                });
+                if ($this->wantsReminder()) {
+                    $this->persistReminderFor($record);
+                }
 
-                Flux::toast(variant: 'success', text: 'رکورد به‌روزرسانی شد.');
-            } else {
-                $record = app(FrameworkService::class)->createRecord(
-                    $this->templateId,
-                    $data,
-                    ['title' => $this->title, 'note' => $this->note],
-                    $this->project,
-                    PluginScope::Team,
-                    $this->team->id,
-                );
+                return $record;
+            });
 
-                Flux::toast(variant: 'success', text: 'رکورد ساخته شد.');
-            }
-
-            if ($this->wantsReminder()) {
-                $this->persistReminderFor($record);
-            } else {
-                $this->applyTemplateDefaultReminder($record, $template);
-            }
-
-            if (method_exists($this, 'resetReminderForm')) {
-                $this->resetReminderForm();
-            }
+            Flux::toast(variant: 'success', text: $this->record ? 'رکورد به‌روزرسانی شد.' : 'رکورد ساخته شد.');
+            $this->resetReminderForm();
 
             $this->redirectRoute('projects.records.show', [
                 'current_team' => $this->team,
@@ -246,64 +300,22 @@ class RecordForm extends Component
             ], navigate: true);
         } catch (ValidationException $exception) {
             foreach ($exception->errors() as $key => $messages) {
-                $fieldKey = str_starts_with((string) $key, 'title') || str_starts_with((string) $key, 'note')
-                    ? (string) $key
-                    : 'values.'.$key;
+                $fieldKey = match ($key) {
+                    '__status' => 'status',
+                    '__template' => 'templateId',
+                    default => 'values.'.$key,
+                };
                 $this->addError($fieldKey, $messages[0] ?? 'مقدار معتبر نیست.');
             }
 
             $this->formError = collect($exception->errors())->flatten()->first() ?? 'اطلاعات واردشده معتبر نیست.';
-        } catch (InvalidArgumentException|RuntimeException $exception) {
+        } catch (AuthorizationException $exception) {
+            throw $exception;
+        } catch (InvalidArgumentException $exception) {
             $this->formError = $exception->getMessage();
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
+            report($exception);
             $this->formError = 'ثبت رکورد انجام نشد.';
-        }
-    }
-
-    /**
-     * Apply the automatic reminder configured on a framework template.
-     *
-     * @param  array<string, mixed>  $template
-     */
-    private function applyTemplateDefaultReminder(Record $record, array $template): void
-    {
-        $config = is_array($template['reminder'] ?? null) ? $template['reminder'] : [];
-
-        if (! ($config['enabled'] ?? false)) {
-            return;
-        }
-
-        $dueField = (string) ($config['due_field'] ?? '');
-
-        if ($dueField === '') {
-            return;
-        }
-
-        $due = $record->fresh()?->getValue($dueField);
-
-        if ($due === null || $due === '') {
-            return;
-        }
-
-        try {
-            $service = app(ReminderService::class);
-            $service->ensureAccessFor($record);
-            $dueDate = $due instanceof DateTimeInterface ? $due : Carbon::parse($due);
-            $daysBefore = max(0, (int) ($config['days_before'] ?? 7));
-            $interval = max(1, (int) ($config['interval_days'] ?? 1));
-
-            $service->scheduleDefault($record, $dueDate, [
-                'message' => $config['message'] ?? null,
-                'show_me' => (bool) ($config['show_me'] ?? true),
-                'pre_notify' => [
-                    'enabled' => true,
-                    'start' => $dueDate->copy()->subDays($daysBefore)->format('Y-m-d'),
-                    'end' => $dueDate->format('Y-m-d'),
-                    'interval' => $interval,
-                ],
-            ]);
-        } catch (Throwable) {
-            // The record itself is already saved; default reminders can be retried later.
         }
     }
 
@@ -319,34 +331,18 @@ class RecordForm extends Component
             return [];
         }
 
-        $result = [];
-
-        foreach ($template['fields'] ?? [] as $field) {
-            $key = (string) ($field['key'] ?? '');
-            $type = (string) ($field['type'] ?? 'string');
-
-            if ($key === '' || in_array($type, ['boolean', 'json'], true)) {
-                continue;
-            }
-
-            try {
-                $items = app(FrameworkService::class)->suggestedValues(
-                    $this->templateId,
-                    $key,
-                    5,
-                    PluginScope::Team,
-                    $this->team->id,
-                );
-
-                if ($items !== []) {
-                    $result[$key] = $items;
-                }
-            } catch (Throwable) {
-                continue;
-            }
+        $fields = array_filter($this->visibleFields, fn (array $field): bool => $field['allowed'] === [] && ! in_array($field['type'], ['boolean', 'json'], true));
+        if ($fields === []) {
+            return [];
         }
 
-        return $result;
+        try {
+            return app(FrameworkService::class)->suggestionsForFields(
+                $template, array_keys($fields), 5, PluginScope::Team, $this->team->id, $this->project,
+            );
+        } catch (InvalidArgumentException|\RuntimeException) {
+            return [];
+        }
     }
 
     /**
@@ -372,11 +368,13 @@ class RecordForm extends Component
     {
         $template = $this->selectedTemplate();
         $this->values = [];
+        $this->status = $this->currentStatus ?? $template['workflow']['initial'] ?? null;
 
         if (! $template) {
             return;
         }
 
+        $existing = $this->record ? FrameworkService::values($this->record) : [];
         foreach ($template['fields'] ?? [] as $field) {
             $key = (string) ($field['key'] ?? '');
 
@@ -385,10 +383,12 @@ class RecordForm extends Component
             }
 
             $type = (string) ($field['type'] ?? 'string');
-            $value = $this->record?->getValue($key);
+            $value = $existing[$key] ?? null;
 
             if ($type === 'boolean') {
-                $this->values[$key] = (bool) $value;
+                $this->values[$key] = $field['required'] || $field['required_if']
+                    ? ($value === null ? '' : (string) (int) $value)
+                    : (bool) $value;
 
                 continue;
             }

@@ -1,0 +1,21 @@
+{
+    "id": "connector",
+    "name": "اتصال به سرویس بیرونی",
+    "type": "plugin",
+    "version": "1.0.0",
+    "scopes": ["team"],
+    "provider": "Plugins\\Connector\\Main",
+    "official": true,
+    "permissions": ["records.read", "connector.send", "connector.fetch"],
+    "permission_labels": {"connector.send": "ارسال وب‌هوک امضاشده", "connector.fetch": "دریافت پاسخ API"},
+    "description": "وب‌هوک فقط شناسه‌ها، رویداد و زمان را می‌فرستد. دریافت داده از صفحهٔ رکورد انجام می‌شود. دامنهٔ HTTPS را مدیر سرور باید مجاز کند.",
+    "settings": {
+        "project": {"type": "project", "label": "پروژهٔ مجاز"},
+        "event": {"type": "select", "required": true, "default": "rule", "label": "ارسال وب‌هوک", "options": {"rule": "فقط با قانون خودکارسازی", "created": "ایجاد", "updated": "ویرایش", "imported": "ورود از فایل", "any": "همهٔ تغییرات"}},
+        "webhook_url": {"type": "url", "label": "نشانی وب‌هوک", "help": "نشانی HTTPS بدون پارامتر، نام کاربری و رمز عبور"},
+        "secret": {"type": "secret", "label": "کلید امضای وب‌هوک", "min": 32, "max": 256, "help": "حداقل ۳۲ نویسه؛ هنگام تغییر مقصد، کلید را دوباره بنویسید."},
+        "api_url": {"type": "url", "label": "نشانی API برای دریافت داده", "help": "درخواست GET با پارامتر record شامل شناسهٔ عمومی رکورد ارسال می‌شود."},
+        "api_token": {"type": "secret", "label": "توکن دسترسی API (اختیاری)", "max": 1024},
+        "response_key": {"type": "string", "label": "مسیر مقدار در پاسخ JSON", "default": "status", "max": 100, "help": "نمونه: data.status"}
+    }
+}

@@ -73,7 +73,7 @@ class PluginInstaller
 
                 $relative = substr($entry, strlen($rootPrefix));
 
-                if ($relative === false || $relative === '') {
+                if ($relative === '') {
                     continue;
                 }
 
@@ -107,14 +107,7 @@ class PluginInstaller
             $staging = null;
             $installedDirectory = $targetDirectory;
 
-            $this->manager->sync();
-            $plugin = Plugin::query()->where('slug', $manifest->id)->first();
-
-            if (! $plugin) {
-                throw new RuntimeException("Plugin [{$manifest->id}] was not registered after installation.");
-            }
-
-            return $plugin;
+            return $this->manager->installLocal($manifest->id);
         } catch (Throwable $exception) {
             if ($staging !== null && is_dir($staging)) {
                 File::deleteDirectory($staging);
@@ -156,7 +149,10 @@ class PluginInstaller
             }
 
             $stat = $zip->statIndex($index);
-            $size = is_array($stat) ? (int) ($stat['size'] ?? 0) : 0;
+            if ($stat === false) {
+                throw new InvalidArgumentException('Could not read the plugin package file size.');
+            }
+            $size = $stat['size'];
             $totalBytes += $size;
 
             if ($totalBytes > self::MAX_UNCOMPRESSED_BYTES) {

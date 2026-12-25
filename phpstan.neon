@@ -11,3 +11,13 @@ parameters:
         - routes/
 
     level: 7
+
+    # These concerns are consumed only by anonymous Livewire classes in Blade views.
+    ignoreErrors:
+        -
+            identifier: trait.unused
+            paths:
+                - app/Concerns/EditsProjectAccess.php
+                - app/Concerns/EditsRecordFields.php
+                - app/Concerns/ManagesRecordViews.php
+                - app/Concerns/ProfileValidationRules.php

@@ -11,7 +11,9 @@ use App\Models\RecordValue;
 use Carbon\Carbon;
 use DateTimeImmutable;
 use DateTimeInterface;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use RuntimeException;
@@ -39,6 +41,8 @@ class FrameworkService
 
     public const KEY_APPLIED_AT = '__applied_at';
 
+    public const KEY_STATUS = '__status';
+
     public const KIND_TEMPLATE = 'template';
 
     public const MODES = ['strict', 'loose'];
@@ -57,6 +61,7 @@ class FrameworkService
     public function __construct(
         private readonly PluginRecordData $data,
         private readonly PluginManager $manager,
+        private readonly FrameworkReminders $reminders,
     ) {}
 
     /**
@@ -73,26 +78,23 @@ class FrameworkService
 
         $normalized = $this->normalizeDefinition($definition);
 
-        $record = Record::create([
-            'title' => $normalized['name'],
-            'note' => $normalized['description'],
-        ]);
+        return DB::transaction(function () use ($normalized, $scope, $scopeId): array {
+            $record = Record::create([
+                'title' => $normalized['name'],
+                'note' => $normalized['description'],
+            ]);
 
-        $this->data->set($record, self::PLUGIN, self::KEY_KIND, self::KIND_TEMPLATE, 'string');
-        $this->data->set($record, self::PLUGIN, self::KEY_DEFINITION, $normalized, 'json');
-        $this->data->set($record, self::PLUGIN, self::KEY_SCOPE_TYPE, $scope->value, 'string');
-        $this->data->set(
-            $record,
-            self::PLUGIN,
-            self::KEY_SCOPE_ID,
-            $scopeId === null ? null : (string) $scopeId,
-            'string',
-        );
+            $this->data->set($record, self::PLUGIN, self::KEY_KIND, self::KIND_TEMPLATE, 'string');
+            $this->data->set($record, self::PLUGIN, self::KEY_DEFINITION, $normalized, 'json');
+            $this->data->set($record, self::PLUGIN, self::KEY_SCOPE_TYPE, $scope->value, 'string');
+            $this->data->set($record, self::PLUGIN, self::KEY_SCOPE_ID, $scopeId, 'string');
 
-        return $this->present($record, $normalized);
+            return $this->present($record, $normalized);
+        });
     }
 
     /**
+     * @param  Record|int|string|array<string, mixed>  $template
      * @return array<string, mixed>
      */
     public function getTemplate(
@@ -146,6 +148,7 @@ class FrameworkService
     }
 
     /**
+     * @param  Record|int|string|array<string, mixed>  $template
      * @param  array<string, mixed>  $definition
      * @return array<string, mixed>
      */
@@ -166,15 +169,24 @@ class FrameworkService
 
         $normalized = $this->normalizeDefinition($definition);
 
-        $record->update([
-            'title' => $normalized['name'],
-            'note' => $normalized['description'],
-        ]);
-        $this->data->set($record, self::PLUGIN, self::KEY_DEFINITION, $normalized, 'json');
+        if (RecordValue::query()->forPlugin(self::PLUGIN)->where('key', self::KEY_STATUS)
+            ->whereNotIn('value_string', $normalized['workflow']['statuses'])
+            ->whereIn('record_id', $this->appliedRecordIds($record))->exists()) {
+            throw new InvalidArgumentException('وضعیتی که هنوز در رکوردها استفاده می‌شود قابل حذف نیست.');
+        }
 
-        return $this->present($record->fresh(), $normalized);
+        return DB::transaction(function () use ($record, $normalized): array {
+            $record->update([
+                'title' => $normalized['name'],
+                'note' => $normalized['description'],
+            ]);
+            $this->data->set($record, self::PLUGIN, self::KEY_DEFINITION, $normalized, 'json');
+
+            return $this->present($record->fresh(), $normalized);
+        });
     }
 
+    /** @param  Record|int|string|array<string, mixed>  $template */
     public function deleteTemplate(
         Record|int|string|array $template,
         PluginScope $scope = PluginScope::Global,
@@ -198,6 +210,7 @@ class FrameworkService
     }
 
     /**
+     * @param  Record|int|string|array<string, mixed>  $template
      * @param  array<string, mixed>  $data
      * @return array<string, array{value: mixed, type: string}>
      */
@@ -206,6 +219,7 @@ class FrameworkService
         array $data,
         PluginScope $scope = PluginScope::Global,
         int|string|null $scopeId = null,
+        ?string $status = null,
     ): array {
         $scopeId = $this->normalizeScopeId($scope, $scopeId);
         $this->authorize('frameworks.apply', $scope, $scopeId);
@@ -213,10 +227,13 @@ class FrameworkService
         $record = $this->resolveTemplate($template);
         $this->assertUsableInScope($record, $scope, $scopeId);
 
-        return $this->validateValues($this->definition($record), $data);
+        $definition = $this->definition($record);
+
+        return $this->validateValues($definition, $data, FrameworkWorkflow::resolve($definition['workflow'], null, $status));
     }
 
     /**
+     * @param  Record|int|string|array<string, mixed>  $template
      * @param  array<string, mixed>  $data
      * @param  array<string, mixed>  $attributes
      */
@@ -227,7 +244,15 @@ class FrameworkService
         ?Project $project = null,
         PluginScope $scope = PluginScope::Global,
         int|string|null $scopeId = null,
+        ?string $status = null,
+        bool $manualReminder = false,
     ): Record {
+        if ($project) {
+            Gate::authorize('view', $project);
+            Gate::authorize('createRecord', $project);
+            $this->assertProjectScope($project, $scope, $scopeId);
+        }
+
         $scopeId = $this->normalizeScopeId($scope, $scopeId);
         $this->authorize('frameworks.apply', $scope, $scopeId);
 
@@ -235,7 +260,8 @@ class FrameworkService
         $this->assertUsableInScope($anchor, $scope, $scopeId);
 
         $definition = $this->definition($anchor);
-        $normalized = $this->validateValues($definition, $data);
+        $status = FrameworkWorkflow::resolve($definition['workflow'], null, $status ?? $attributes['status'] ?? null);
+        $normalized = $this->validateValues($definition, $data, $status);
 
         $title = $attributes['title'] ?? $definition['name'];
         $note = $attributes['note'] ?? null;
@@ -252,23 +278,26 @@ class FrameworkService
             ]);
         }
 
-        return DB::transaction(function () use ($anchor, $definition, $normalized, $title, $note, $project): Record {
+        return DB::transaction(function () use ($anchor, $definition, $normalized, $title, $note, $project, $status, $manualReminder): Record {
             $record = Record::create([
                 'title' => $title === '' ? null : $title,
                 'note' => $note === '' ? null : $note,
             ]);
 
             if ($project) {
-                $record->projects()->attach($project->id);
+                $record->projects()->attach($project->id, ['added_by' => auth()->id()]);
             }
 
-            $this->writeValues($record, $definition, $anchor, $normalized);
+            $this->writeValues($record, $anchor, $normalized, $status);
+            $this->reminders->sync($record, $project, $definition, $status, $manualReminder);
+            $record->completeInitialHistory();
 
-            return $record->fresh();
+            return $record->refresh();
         });
     }
 
     /**
+     * @param  Record|int|string|array<string, mixed>  $template
      * @param  array<string, mixed>  $data
      */
     public function applyToRecord(
@@ -278,6 +307,9 @@ class FrameworkService
         PluginScope $scope = PluginScope::Global,
         int|string|null $scopeId = null,
         bool $logHistory = true,
+        ?string $status = null,
+        ?Project $project = null,
+        bool $manualReminder = false,
     ): Record {
         $scopeId = $this->normalizeScopeId($scope, $scopeId);
         $this->authorize('frameworks.apply', $scope, $scopeId);
@@ -293,26 +325,63 @@ class FrameworkService
             throw new InvalidArgumentException('نمی‌توان چهارچوب را روی خودش اعمال کرد.');
         }
 
-        $definition = $this->definition($anchor);
-        $before = $record->historySnapshot();
+        return DB::transaction(function () use ($record, $anchor, $data, $status, $project, $scope, $scopeId, $logHistory, $manualReminder): Record {
+            $record = Record::query()->lockForUpdate()->findOrFail($record->id);
+            $project ??= Project::query()->whereHas('records', fn (Builder $query) => $query->whereKey($record->id))->orderBy('id')->first();
+            if ($project) {
+                $this->assertProjectScope($project, $scope, $scopeId);
+                Gate::authorize('view', $project);
+                abort_unless($project->activeRecords()->whereKey($record->id)->exists(), 404);
+                Gate::authorize('updateRecord', [$project, $record]);
+            }
 
-        $existing = [];
-        foreach ($definition['fields'] as $field) {
-            $existing[$field['key']] = $record->getValue($field['key']);
-        }
+            $appliedUuid = $this->data->get($record, self::PLUGIN, self::KEY_APPLIED_TEMPLATE);
+            if ($appliedUuid && $appliedUuid !== $anchor->uuid && $this->hasAppliedTemplate($record)) {
+                throw ValidationException::withMessages(['__template' => 'چهارچوب این رکورد قابل تغییر نیست.']);
+            }
 
-        $normalized = $this->validateValues($definition, $data, $existing);
-
-        return DB::transaction(function () use ($record, $definition, $anchor, $normalized, $before, $logHistory): Record {
-            $this->writeValues($record, $definition, $anchor, $normalized);
+            $definition = $this->definition($anchor);
+            $current = $appliedUuid === $anchor->uuid ? $this->status($record) : null;
+            $status = FrameworkWorkflow::resolve($definition['workflow'], $current, $status);
+            $before = $logHistory ? $record->historySnapshot() : null;
+            $normalized = $this->validateValues($definition, $data, $status, self::values($record));
+            $this->writeValues($record, $anchor, $normalized, $status, $current);
+            $record->recalculateFormulas();
+            $this->reminders->sync($record, $project, $definition, $status, $manualReminder);
             $fresh = $record->fresh();
 
-            if ($logHistory) {
-                $fresh->logChanges($before, 'framework_applied');
+            if ($before !== null) {
+                $fresh->logChanges($before, 'framework_applied', additionalChanges: FrameworkWorkflow::statusChange($current, $status));
             }
 
             return $fresh;
         });
+    }
+
+    public function hasAppliedTemplate(Record $record): bool
+    {
+        $uuid = $this->data->get($record, self::PLUGIN, self::KEY_APPLIED_TEMPLATE);
+
+        return is_string($uuid) && Record::query()->where('uuid', $uuid)->exists();
+    }
+
+    public function status(Record $record): ?string
+    {
+        return $this->data->get($record, self::PLUGIN, self::KEY_STATUS);
+    }
+
+    /** @return array<string, mixed> */
+    public static function values(Record $record): array
+    {
+        return RecordValue::query()->whereBelongsTo($record)->core()->whereNull('parent_id')
+            ->orderBy('sort_order')->orderBy('id')->get()->unique('key')
+            ->mapWithKeys(fn (RecordValue $row): array => [$row->key => $row->typedValue()])->all();
+    }
+
+    private function assertProjectScope(Project $project, PluginScope $scope, int|string|null $scopeId): void
+    {
+        abort_if(($scope === PluginScope::Team && $project->team_id !== (int) $scopeId)
+            || ($scope === PluginScope::Project && $project->id !== (int) $scopeId), 403);
     }
 
     /**
@@ -356,6 +425,7 @@ class FrameworkService
     }
 
     /**
+     * @param  Record|int|string|array<string, mixed>  $template
      * @return array<int, array{value: mixed, count: int}>
      */
     public function suggestedValues(
@@ -364,6 +434,23 @@ class FrameworkService
         int $limit = 5,
         PluginScope $scope = PluginScope::Global,
         int|string|null $scopeId = null,
+        ?Project $project = null,
+    ): array {
+        return $this->suggestionsForFields($template, [$key], $limit, $scope, $scopeId, $project)[$key] ?? [];
+    }
+
+    /**
+     * @param  Record|int|string|array<string, mixed>  $template
+     * @param  list<string>  $keys
+     * @return array<string, list<array{value: mixed, count: int}>>
+     */
+    public function suggestionsForFields(
+        Record|int|string|array $template,
+        array $keys,
+        int $limit = 5,
+        PluginScope $scope = PluginScope::Global,
+        int|string|null $scopeId = null,
+        ?Project $project = null,
     ): array {
         $scopeId = $this->normalizeScopeId($scope, $scopeId);
         $this->authorizeAny(['frameworks.read', 'frameworks.apply'], $scope, $scopeId);
@@ -372,40 +459,34 @@ class FrameworkService
             throw new InvalidArgumentException('Limit must be between 1 and 50.');
         }
 
-        if ($key === '' || mb_strlen($key) > 100 || str_contains($key, "\0") || str_starts_with($key, '__')) {
-            throw new InvalidArgumentException('Invalid field key.');
-        }
-
         $anchor = $this->resolveTemplate($template);
         $this->assertUsableInScope($anchor, $scope, $scopeId);
 
         $definition = $this->definition($anchor);
-        $field = $this->fieldByKey($definition, $key);
+        $types = array_column($definition['fields'], 'type', 'key');
 
-        if (! $field && $definition['mode'] === 'strict') {
-            throw new InvalidArgumentException("Field [{$key}] is not defined in this template.");
+        foreach ($keys as $key) {
+            if ($key === '' || mb_strlen($key) > 100 || str_contains($key, "\0") || str_starts_with($key, '__')) {
+                throw new InvalidArgumentException('Invalid field key.');
+            }
+            if (! isset($types[$key]) && $definition['mode'] === 'strict') {
+                throw new InvalidArgumentException("Field [{$key}] is not defined in this template.");
+            }
         }
 
-        $recordIds = RecordValue::query()
-            ->where('plugin_slug', self::PLUGIN)
-            ->where('key', self::KEY_APPLIED_TEMPLATE)
-            ->where('value_string', $anchor->uuid)
-            ->pluck('record_id')
-            ->unique()
-            ->values()
-            ->all();
-
-        if ($recordIds === []) {
-            return [];
+        if ($project) {
+            Gate::authorize('view', $project);
+            $this->assertProjectScope($project, $scope, $scopeId);
         }
 
         $rows = RecordValue::query()
             ->core()
-            ->whereIn('record_id', $recordIds)
+            ->whereIn('record_id', $this->appliedRecordIds($anchor))
+            ->when($project, fn ($query) => $query->whereIn('record_id', $project->activeRecords()->select('records.id')))
             ->whereNull('parent_id')
-            ->where('key', $key)
+            ->whereIn('key', $keys)
             ->whereHas('record')
-            ->get();
+            ->cursor();
 
         $counts = [];
 
@@ -416,40 +497,41 @@ class FrameworkService
                 continue;
             }
 
-            $display = $this->displayValue($value, $field['type'] ?? null);
+            $display = $this->displayValue($value, $types[$row->key] ?? null);
             $signature = json_encode($display, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
 
-            if (! isset($counts[$signature])) {
-                $counts[$signature] = ['value' => $display, 'count' => 0];
-            }
-
-            $counts[$signature]['count']++;
+            $counts[$row->key][$signature] ??= ['value' => $display, 'count' => 0];
+            $counts[$row->key][$signature]['count']++;
         }
 
-        $items = array_values($counts);
+        $result = [];
+        foreach ($counts as $key => $items) {
+            usort($items, fn (array $a, array $b): int => ($b['count'] <=> $a['count']) ?: strcmp(
+                json_encode($a['value'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+                json_encode($b['value'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+            ));
+            $result[$key] = array_slice($items, 0, $limit);
+        }
 
-        usort($items, function (array $a, array $b): int {
-            $byCount = $b['count'] <=> $a['count'];
+        return $result;
+    }
 
-            if ($byCount !== 0) {
-                return $byCount;
-            }
-
-            return strcmp(
-                json_encode($a['value'], JSON_UNESCAPED_UNICODE),
-                json_encode($b['value'], JSON_UNESCAPED_UNICODE),
-            );
-        });
-
-        return array_slice($items, 0, $limit);
+    /** @return Builder<RecordValue> */
+    private function appliedRecordIds(Record $anchor): Builder
+    {
+        return RecordValue::query()->forPlugin(self::PLUGIN)
+            ->where('key', self::KEY_APPLIED_TEMPLATE)
+            ->where('value_string', $anchor->uuid)
+            ->select('record_id');
     }
 
     /**
-     * @param  array<string, mixed>  $input
+     * @param  array<string, mixed>  $definition
+     * @param  array<array-key, mixed>  $input
      * @param  array<string, mixed>  $existing
      * @return array<string, array{value: mixed, type: string}>
      */
-    private function validateValues(array $definition, array $input, array $existing = []): array
+    private function validateValues(array $definition, array $input, ?string $status, array $existing = []): array
     {
         foreach (array_keys($input) as $rawKey) {
             if (! is_string($rawKey)) {
@@ -457,11 +539,8 @@ class FrameworkService
             }
         }
 
-        $fields = [];
-
-        foreach ($definition['fields'] as $field) {
-            $fields[$field['key']] = $field;
-        }
+        $fields = array_column($definition['fields'], null, 'key');
+        $visible = FrameworkWorkflow::visibleFields($definition, $input + $existing, $status);
 
         $errors = [];
         $normalized = [];
@@ -478,21 +557,11 @@ class FrameworkService
             }
         }
 
-        foreach ($fields as $field) {
+        foreach ($visible as $field) {
             $key = $field['key'];
             $label = $field['label'];
             $hasInput = array_key_exists($key, $input);
-            $hasExisting = array_key_exists($key, $existing);
-
-            if (! $hasInput) {
-                if ($field['required'] && (! $hasExisting || $this->isEmpty($existing[$key]))) {
-                    $errors[$key][] = "فیلد «{$label}» الزامی است.";
-                }
-
-                continue;
-            }
-
-            $value = $input[$key];
+            $value = $hasInput ? $input[$key] : ($existing[$key] ?? null);
 
             if ($this->isEmpty($value)) {
                 if ($field['required']) {
@@ -501,7 +570,9 @@ class FrameworkService
                     continue;
                 }
 
-                $normalized[$key] = ['value' => null, 'type' => $field['type']];
+                if ($hasInput) {
+                    $normalized[$key] = ['value' => null, 'type' => $field['type']];
+                }
 
                 continue;
             }
@@ -514,7 +585,9 @@ class FrameworkService
                 continue;
             }
 
-            $normalized[$key] = ['value' => $casted, 'type' => $field['type']];
+            if ($hasInput) {
+                $normalized[$key] = ['value' => $casted, 'type' => $field['type']];
+            }
         }
 
         if ($definition['mode'] === 'loose') {
@@ -585,12 +658,13 @@ class FrameworkService
             }
         }
 
-        if (is_int($casted) || is_float($casted)) {
-            if ($field['min'] !== null && $casted < $field['min']) {
+        if (in_array($type, ['integer', 'decimal', 'date', 'datetime'], true)) {
+            $comparable = $casted instanceof DateTimeInterface ? $this->comparable($casted) : $casted;
+            if ($field['min'] !== null && $comparable < $field['min']) {
                 return [false, null, "مقدار فیلد «{$label}» نباید کمتر از {$field['min']} باشد."];
             }
 
-            if ($field['max'] !== null && $casted > $field['max']) {
+            if ($field['max'] !== null && $comparable > $field['max']) {
                 return [false, null, "مقدار فیلد «{$label}» نباید بیشتر از {$field['max']} باشد."];
             }
         }
@@ -723,15 +797,18 @@ class FrameworkService
             return [true, Carbon::instance($value), null];
         }
 
-        if (! is_string($value) || trim($value) === '') {
+        if (! is_string($value) || ! preg_match('/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/D', $value)) {
             return [false, null, 'تاریخ و زمان معتبر نیست.'];
         }
 
-        try {
-            return [true, Carbon::parse($value), null];
-        } catch (Throwable) {
+        $value = str_replace('T', ' ', $value);
+        $format = strlen($value) === 16 ? 'Y-m-d H:i' : 'Y-m-d H:i:s';
+        $date = DateTimeImmutable::createFromFormat('!'.$format, $value);
+        if (! $date || $date->format($format) !== $value) {
             return [false, null, 'تاریخ و زمان معتبر نیست.'];
         }
+
+        return [true, Carbon::instance($date), null];
     }
 
     /**
@@ -763,18 +840,21 @@ class FrameworkService
     }
 
     /**
-     * @param  array<string, mixed>  $definition
      * @param  array<string, array{value: mixed, type: string}>  $normalized
      */
-    private function writeValues(Record $record, array $definition, Record $anchor, array $normalized): void
+    private function writeValues(Record $record, Record $anchor, array $normalized, ?string $status, ?string $previous = null): void
     {
         foreach ($normalized as $key => $entry) {
-            $type = $entry['type'] === 'auto' ? 'auto' : $entry['type'];
-            $record->setValue($key, $entry['value'], $type);
+            $record->setValue($key, $entry['value'], $entry['type']);
         }
 
         $this->data->set($record, self::PLUGIN, self::KEY_APPLIED_TEMPLATE, $anchor->uuid, 'string');
         $this->data->set($record, self::PLUGIN, self::KEY_APPLIED_AT, Carbon::now(), 'datetime');
+        if ($status !== null && $status !== $previous) {
+            $this->data->set($record, self::PLUGIN, self::KEY_STATUS, $status, 'string');
+        } elseif ($status === null) {
+            $this->data->remove($record, self::PLUGIN, self::KEY_STATUS);
+        }
     }
 
     /**
@@ -787,6 +867,10 @@ class FrameworkService
 
         if ($name === '') {
             throw new InvalidArgumentException('نام چهارچوب الزامی است.');
+        }
+
+        if (mb_strlen($name) > 255) {
+            throw new InvalidArgumentException('نام چهارچوب نباید بیش از ۲۵۵ نویسه باشد.');
         }
 
         $description = null;
@@ -825,46 +909,65 @@ class FrameworkService
 
             $field = $this->normalizeField($rawField);
 
-            if (isset($keys[$field['key']])) {
+            if (isset($keys[strtolower($field['key'])])) {
                 throw new InvalidArgumentException("کلید فیلد «{$field['key']}» تکراری است.");
             }
 
-            $keys[$field['key']] = true;
+            $keys[strtolower($field['key'])] = true;
             $fields[] = $field;
         }
 
-        $reminder = $this->normalizeReminderConfig($definition['reminder'] ?? [], $fields);
+        $workflow = FrameworkWorkflow::normalize($definition['workflow'] ?? []);
+        $fields = FrameworkWorkflow::normalizeConditions($fields, $workflow['statuses']);
+        $reminders = $definition['reminders'] ?? [$definition['reminder'] ?? []];
+        if (! is_array($reminders) || ! array_is_list($reminders)) {
+            throw new InvalidArgumentException('فهرست یادآورها معتبر نیست.');
+        }
+
+        $normalizedReminders = [];
+        $scheduled = [];
+        foreach ($reminders as $reminder) {
+            $config = $this->normalizeReminderConfig($reminder, $fields, $workflow['statuses']);
+            if ($config['enabled']) {
+                if (isset($scheduled[$config['due_field']])) {
+                    throw new InvalidArgumentException('برای هر فیلد سررسید فقط یک یادآور انتخاب کنید.');
+                }
+                $scheduled[$config['due_field']] = true;
+            }
+            $normalizedReminders[] = $config;
+        }
 
         return [
             'name' => $name,
             'description' => $description,
             'mode' => $mode,
             'fields' => $fields,
-            'reminder' => $reminder,
+            'workflow' => $workflow,
+            'reminder' => $normalizedReminders[0] ?? $this->normalizeReminderConfig([], $fields, []),
+            'reminders' => $normalizedReminders,
         ];
     }
 
     /**
      * @param  array<int, array<string, mixed>>  $fields
-     * @return array{enabled: bool, due_field: string|null, days_before: int, interval_days: int, message: string|null, show_me: bool}
+     * @param  list<string>  $statuses
+     * @return array{enabled: bool, due_field: string|null, days_before: int, interval_days: int, message: string|null, show_me: bool, statuses?: list<string>}
      */
-    private function normalizeReminderConfig(mixed $raw, array $fields): array
+    private function normalizeReminderConfig(mixed $raw, array $fields, array $statuses): array
     {
-        $raw = is_array($raw) ? $raw : [];
+        if (! is_array($raw) || ! is_array($raw['statuses'] ?? [])) {
+            throw new InvalidArgumentException('تنظیمات یادآور معتبر نیست.');
+        }
 
-        $enabled = (bool) ($raw['enabled'] ?? false);
+        $enabled = filter_var($raw['enabled'] ?? isset($raw['due_field']), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
         $dueField = isset($raw['due_field']) && is_string($raw['due_field']) ? trim($raw['due_field']) : null;
         $dueField = $dueField === '' ? null : $dueField;
 
-        $daysBefore = isset($raw['days_before']) && is_numeric($raw['days_before'])
-            ? (int) $raw['days_before']
-            : 7;
-        $daysBefore = max(0, min($daysBefore, 365));
-
-        $interval = isset($raw['interval_days']) && is_numeric($raw['interval_days'])
-            ? (int) $raw['interval_days']
-            : 1;
-        $interval = max(1, min($interval, 365));
+        $daysBefore = filter_var($raw['days_before'] ?? 7, FILTER_VALIDATE_INT);
+        $interval = filter_var($raw['interval_days'] ?? 1, FILTER_VALIDATE_INT);
+        if ($enabled === null || $daysBefore === false || $daysBefore < 0 || $daysBefore > 365 || $interval === false || $interval < 1 || $interval > 365) {
+            throw new InvalidArgumentException('شروع یادآوری باید بین ۰ و ۳۶۵ روز و فاصلهٔ تکرار بین ۱ و ۳۶۵ روز باشد.');
+        }
 
         $message = isset($raw['message']) && is_string($raw['message']) && trim($raw['message']) !== ''
             ? mb_substr(trim($raw['message']), 0, 1000)
@@ -873,17 +976,17 @@ class FrameworkService
         $showMe = array_key_exists('show_me', $raw) ? (bool) $raw['show_me'] : true;
 
         if ($enabled) {
+            foreach ($raw['statuses'] ?? [] as $status) {
+                if (! in_array($status, $statuses, true)) {
+                    throw new InvalidArgumentException('وضعیت انتخاب‌شده برای یادآور معتبر نیست.');
+                }
+            }
+
             if ($dueField === null) {
                 throw new InvalidArgumentException('برای یادآور خودکار چهارچوب، فیلد سررسید را انتخاب کنید.');
             }
 
-            $due = null;
-            foreach ($fields as $field) {
-                if ($field['key'] === $dueField) {
-                    $due = $field;
-                    break;
-                }
-            }
+            $due = array_column($fields, null, 'key')[$dueField] ?? null;
 
             if (! $due) {
                 throw new InvalidArgumentException("فیلد سررسید «{$dueField}» در این چهارچوب تعریف نشده است.");
@@ -901,6 +1004,7 @@ class FrameworkService
             'interval_days' => $interval,
             'message' => $message,
             'show_me' => $showMe,
+            ...($enabled && ! empty($raw['statuses']) ? ['statuses' => array_values(array_unique($raw['statuses']))] : []),
         ];
     }
 
@@ -947,11 +1051,11 @@ class FrameworkService
             }
         }
 
-        $pattern = $field['pattern'] ?? null;
+        $pattern = $field['pattern'] ?? $field['regex'] ?? null;
 
         if ($pattern !== null && $pattern !== '') {
-            if (! is_string($pattern)) {
-                throw new InvalidArgumentException("الگوی فیلد «{$key}» باید متن باشد.");
+            if (! is_string($pattern) || mb_strlen($pattern) > 500) {
+                throw new InvalidArgumentException("الگوی فیلد «{$key}» باید متن و حداکثر ۵۰۰ نویسه باشد.");
             }
 
             $regex = $this->compilePattern($pattern);
@@ -979,22 +1083,23 @@ class FrameworkService
             $normalizedAllowed[] = $item;
         }
 
-        $min = $this->normalizeNumber($field['min'] ?? null, $key, 'min');
-        $max = $this->normalizeNumber($field['max'] ?? null, $key, 'max');
+        $min = $this->normalizeBound($field['min'] ?? null, $type, $key, 'حداقل');
+        $max = $this->normalizeBound($field['max'] ?? null, $type, $key, 'حداکثر');
 
         if ($min !== null && $max !== null && $min > $max) {
-            throw new InvalidArgumentException("محدوده min و max فیلد «{$key}» معتبر نیست.");
+            throw new InvalidArgumentException("حداقل فیلد «{$key}» نمی‌تواند از حداکثر بیشتر باشد.");
         }
 
-        $minLength = $this->normalizeLength($field['min_length'] ?? null, $key, 'min_length');
-        $maxLength = $this->normalizeLength($field['max_length'] ?? null, $key, 'max_length');
+        $text = in_array($type, ['string', 'text'], true);
+        $minLength = $this->normalizeLength($field['min_length'] ?? ($text ? $min : null), $key, 'حداقل طول');
+        $maxLength = $this->normalizeLength($field['max_length'] ?? ($text ? $max : null), $key, 'حداکثر طول');
 
         if ($minLength !== null && $maxLength !== null && $minLength > $maxLength) {
-            throw new InvalidArgumentException("محدوده min_length و max_length فیلد «{$key}» معتبر نیست.");
+            throw new InvalidArgumentException("حداقل طول فیلد «{$key}» نمی‌تواند از حداکثر بیشتر باشد.");
         }
 
-        if ($type === 'string' && $maxLength !== null && $maxLength > 255) {
-            throw new InvalidArgumentException("طول max_length فیلد متنی «{$key}» نباید بیشتر از ۲۵۵ باشد.");
+        if ($type === 'string' && max($minLength, $maxLength) > 255) {
+            throw new InvalidArgumentException("طول فیلد متنی «{$key}» نباید بیشتر از ۲۵۵ باشد.");
         }
 
         return [
@@ -1008,13 +1113,28 @@ class FrameworkService
             'max' => $max,
             'min_length' => $minLength,
             'max_length' => $maxLength,
+            'visible_if' => $field['visible_if'] ?? null,
+            'required_if' => $field['required_if'] ?? null,
         ];
     }
 
-    private function normalizeNumber(mixed $value, string $key, string $name): int|float|null
+    private function normalizeBound(mixed $value, string $type, string $key, string $name): int|float|string|null
     {
         if ($value === null) {
             return null;
+        }
+
+        if (in_array($type, ['string', 'text'], true)) {
+            return $this->normalizeLength($value, $key, $name);
+        }
+
+        if (in_array($type, ['date', 'datetime'], true)) {
+            [$valid, $date] = $type === 'date' ? $this->normalizeDate($value) : $this->normalizeDateTime($value);
+            if (! $valid) {
+                throw new InvalidArgumentException("تاریخ {$name} فیلد «{$key}» معتبر نیست.");
+            }
+
+            return $this->comparable($date);
         }
 
         if (! is_int($value) && ! is_float($value) && ! (is_string($value) && is_numeric($value))) {
@@ -1040,7 +1160,7 @@ class FrameworkService
             return $value;
         }
 
-        if (is_string($value) && ctype_digit($value) && $value !== '') {
+        if (is_string($value) && ctype_digit($value)) {
             return (int) $value;
         }
 
@@ -1051,7 +1171,7 @@ class FrameworkService
     {
         foreach (['~', '#', '%', '!', '@', ';'] as $delimiter) {
             if (! str_contains($pattern, $delimiter)) {
-                return $delimiter.$pattern.$delimiter.'u';
+                return $delimiter.'(*LIMIT_MATCH=100000)(*LIMIT_DEPTH=1000)'.$pattern.$delimiter.'u';
             }
         }
 
@@ -1089,21 +1209,7 @@ class FrameworkService
         return $value === null || (is_string($value) && trim($value) === '') || $value === [];
     }
 
-    /**
-     * @param  array<string, mixed>  $definition
-     * @return array<string, mixed>|null
-     */
-    private function fieldByKey(array $definition, string $key): ?array
-    {
-        foreach ($definition['fields'] as $field) {
-            if ($field['key'] === $key) {
-                return $field;
-            }
-        }
-
-        return null;
-    }
-
+    /** @param  Record|int|string|array<string, mixed>  $template */
     private function resolveTemplate(Record|int|string|array $template): Record
     {
         if (is_array($template)) {
@@ -1213,7 +1319,7 @@ class FrameworkService
             throw new InvalidArgumentException("Scope [{$scope->value}] requires an id.");
         }
 
-        if (! is_int($scopeId) && ! (is_string($scopeId) && ctype_digit($scopeId))) {
+        if (! is_int($scopeId) && ! ctype_digit($scopeId)) {
             throw new InvalidArgumentException("Scope id [{$scopeId}] must be an integer.");
         }
 

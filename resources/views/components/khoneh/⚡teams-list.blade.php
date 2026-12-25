@@ -1,6 +1,7 @@
 <?php
 
-use App\Support\TeamContext;
+use App\Enums\TeamRole;
+use App\Services\ProjectAccess;
 use App\Models\Team;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
@@ -15,12 +16,14 @@ new class extends Component
     #[Computed]
     public function teams(): Collection
     {
+        $projects = app(ProjectAccess::class)->visibleProjects(Auth::user())->select('projects.id');
+
         return Auth::user()->teams()
-            ->withCount('projects')
+            ->withCount(['projects' => fn ($query) => $query->whereIn('projects.id', $projects)])
             ->orderBy('name')
             ->get()
             ->map(function (Team $team): array {
-                $role = Auth::user()->teamRole($team);
+                $role = TeamRole::from($team->pivot->role);
 
                 return [
                     'id' => $team->id,

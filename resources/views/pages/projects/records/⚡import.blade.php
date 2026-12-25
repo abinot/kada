@@ -2,11 +2,16 @@
 
 use App\Models\ImportBatch;
 use App\Models\Project;
+use App\Models\Team;
+use App\Services\RecordFields;
 use App\Services\RecordImporter;
 use Flux\Flux;
+use Illuminate\Support\Collection;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use App\Support\TeamContext;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 use Livewire\WithFileUploads;
@@ -15,15 +20,20 @@ new #[Layout('layouts.app')] #[Title('ورود داده به پروژه')] class
 {
     use WithFileUploads;
 
-    public $team;
+    public Team $team;
     public Project $project;
 
     public $file;
+    #[Locked]
     public bool $showPreview = false;
     public string $errorMessage = '';
 
+    #[Locked]
     public array $preview = [];
-    public array $records = [];
+
+    public array $mapping = [];
+    public bool $queueImport = false;
+    public bool $currentOnly = true;
 
     public bool $confirmedBackup = false;
     public bool $preserveUuids = true;
@@ -34,88 +44,126 @@ new #[Layout('layouts.app')] #[Title('ورود داده به پروژه')] class
         abort_if(! $this->team, 403);
         abort_if($project->team_id !== $this->team->id, 404);
         $this->project = $project;
+        $this->authorizeImport();
+    }
+
+    protected function authorizeImport(): void
+    {
+        $user = auth()->user();
+        abort_unless($user?->can('view', $this->project) && $user->can('createRecord', $this->project), 403);
+    }
+
+    public function hydrate(): void
+    {
+        $this->authorizeImport();
+    }
+
+    protected function importOptions(): array
+    {
+        return ['preserve_uuids' => $this->preserveUuids, 'mapping' => $this->mapping, 'current_only' => $this->currentOnly];
+    }
+
+    protected function validateUpload(): void
+    {
+        $this->validate([
+            'file' => ['required', 'file', 'max:51200', 'extensions:json,jsonl,ndjson,sqlite,sqlite3,db,csv'],
+            'mapping' => ['array', 'list', 'max:500'],
+            'mapping.*' => ['array:source,target,type'],
+            'mapping.*.source' => ['required', 'string', 'max:100'],
+            'mapping.*.target' => ['nullable', 'string', 'max:100'],
+            'mapping.*.type' => ['required', 'string'],
+        ], [
+            'file.required' => 'فایلی بارگذاری نشده.', 'file.extensions' => 'فرمت فایل پشتیبانی نمی‌شود.',
+            'file.max' => 'حجم فایل بیشتر از ۵۰ مگابایت است.',
+        ]);
     }
 
     public function updatedFile(): void
     {
-        $this->validate(['file' => 'required|file|max:51200']);
+        $this->reset(['preview', 'mapping', 'showPreview', 'errorMessage', 'confirmedBackup']);
+        $this->prevalidate();
+        $this->mapping = array_map(fn (string $key): array => [
+            'source' => $key, 'target' => $key, 'type' => 'auto',
+        ], $this->preview['sources'] ?? []);
+        $this->queueImport = ($this->preview['total'] ?? 0) > 500;
+    }
 
+    public function prevalidate(): void
+    {
+        $this->authorizeImport();
+        $this->resetValidation();
+        $this->validateUpload();
         $this->errorMessage = '';
-        $this->showPreview = false;
-        $this->preview = [];
-
         try {
-            $importer = app(RecordImporter::class);
-            $result = $importer->preview($this->file);
-
-            $this->records = $result['records'];
-            unset($result['records']);
-            $this->preview = $result;
+            $this->preview = app(RecordImporter::class)->preview($this->file, $this->project, $this->importOptions(), false);
             $this->showPreview = true;
-        } catch (\Throwable $e) {
-            $this->errorMessage = $e->getMessage();
+        } catch (InvalidArgumentException $exception) {
+            $this->errorMessage = $exception->getMessage();
         }
     }
 
     public function import(): void
     {
+        $this->authorizeImport();
+        $this->validateUpload();
         if (! $this->confirmedBackup) {
             $this->addError('confirmedBackup', 'قبل از ورود داده باید تأیید کنی که بکاپ گرفته‌ای.');
             return;
         }
 
-        if (empty($this->records)) {
-            $this->addError('file', 'فایلی بارگذاری نشده.');
+        try {
+            $batch = app(RecordImporter::class)->importFile($this->project, $this->file, $this->importOptions(), $this->queueImport);
+        } catch (ValidationException $exception) {
+            $this->prevalidate();
+            return;
+        } catch (InvalidArgumentException $exception) {
+            $this->errorMessage = $exception->getMessage();
+            return;
+        } catch (Throwable $exception) {
+            if ($exception instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
+                throw $exception;
+            }
+            report($exception);
+            $this->errorMessage = 'پردازش فایل ناموفق بود. وضعیت ورود داده را در تاریخچه بررسی کن.';
             return;
         }
-
-        $batch = app(RecordImporter::class)->import(
-            $this->project,
-            $this->records,
-            $this->file,
-            ['preserve_uuids' => $this->preserveUuids],
-            $this->preview,
-        );
-
-        $this->file = null;
-        $this->records = [];
-        $this->showPreview = false;
-        $this->preview = [];
-        $this->confirmedBackup = false;
-
-        Flux::toast(
-            variant: 'success',
-            text: $batch->record_count.' رکورد با موفقیت وارد شد.',
-        );
-
+        $message = $this->queueImport ? 'فایل برای پردازش در صف قرار گرفت.' : $batch->record_count.' رکورد با موفقیت وارد شد.';
+        $this->cancel();
+        Flux::toast(variant: 'success', text: $message);
         unset($this->importBatches);
     }
 
     public function cancel(): void
     {
-        $this->reset(['file', 'records', 'preview', 'showPreview', 'errorMessage', 'confirmedBackup']);
+        $this->resetValidation();
+        $this->reset(['file', 'mapping', 'preview', 'showPreview', 'errorMessage', 'confirmedBackup', 'queueImport', 'currentOnly']);
     }
 
     public function revert(int $batchId): void
     {
-        $batch = ImportBatch::where('project_id', $this->project->id)
+        $this->authorizeImport();
+        $batch = ImportBatch::where('project_id', $this->project->id)->where('operation', 'import')
             ->whereKey($batchId)
             ->firstOrFail();
 
         $count = app(RecordImporter::class)->revert($batch);
 
-        unset($this->importBatches, $this->records);
+        unset($this->importBatches);
         Flux::toast(variant: 'success', text: "{$count} رکورد برگردانده شد.");
     }
 
     #[Computed]
-    public function importBatches()
+    public function importBatches(): Collection
     {
-        return ImportBatch::where('project_id', $this->project->id)
-            ->with('user')
-            ->orderByDesc('created_at')
+        $importer = app(RecordImporter::class);
+
+        return ImportBatch::where('project_id', $this->project->id)->where('operation', 'import')
+            ->with(['user', 'project'])
+            ->orderByDesc('id')
             ->limit(20)
-            ->get();
+            ->get()->each(function (ImportBatch $batch) use ($importer): void {
+                $batch->can_revert = $importer->canRevert($batch, auth()->user());
+            });
     }
 };
 ?>
@@ -159,7 +207,7 @@ new #[Layout('layouts.app')] #[Title('ورود داده به پروژه')] class
         <flux:card class="space-y-4">
             <flux:heading size="sm">انتخاب فایل</flux:heading>
             <flux:text class="text-sm text-neutral-500">
-                فرمت‌های پشتیبانی‌شده: JSON، NDJSON، SQLite
+                فرمت‌های پشتیبانی‌شده: JSON، NDJSON، SQLite، CSV با سرستون و کدگذاری UTF-8. برای فایل‌های بزرگ NDJSON را انتخاب کن.
             </flux:text>
 
             <div class="border-2 border-dashed border-zinc-300 dark:border-zinc-600 rounded-lg p-8 text-center">
@@ -168,7 +216,7 @@ new #[Layout('layouts.app')] #[Title('ورود داده به پروژه')] class
                 <input
                     type="file"
                     wire:model="file"
-                    accept=".json,.ndjson,.jsonl,.sqlite,.sqlite3,.db"
+                    accept=".json,.ndjson,.jsonl,.sqlite,.sqlite3,.db,.csv"
                     class="mt-4 block text-sm"
                 />
 
@@ -202,6 +250,49 @@ new #[Layout('layouts.app')] #[Title('ورود داده به پروژه')] class
                 <flux:button variant="ghost" icon="x-mark" wire:click="cancel">
                     انصراف
                 </flux:button>
+            </div>
+
+            <flux:error name="file" />
+            <flux:error name="mapping" />
+            @if ($errorMessage)
+                <flux:text class="text-red-600">{{ $errorMessage }}</flux:text>
+            @endif
+            @if (! empty($preview['errors']))
+                <div role="alert" class="space-y-1 rounded-md bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">
+                    <strong>{{ $preview['invalid_count'] }} سطر نامعتبر؛ تا رفع خطاها هیچ رکوردی وارد نمی‌شود.</strong>
+                    @foreach ($preview['errors'] as $message)
+                        <p wire:key="import-error-{{ $loop->index }}">{{ $message }}</p>
+                    @endforeach
+                    @if ($preview['invalid_count'] > 30)
+                        <p>فقط ۳۰ خطای اول نمایش داده می‌شود.</p>
+                    @endif
+                </div>
+            @endif
+            <div class="space-y-3">
+                <flux:heading size="sm">نگاشت ستون‌ها</flux:heading>
+                <flux:text class="text-xs">کلیدهای اصلی را تغییر نام بده یا نوع و مقصد را تعیین کن. ستون‌هایی با نام مقصد یکسان جداگانه ذخیره می‌شوند.</flux:text>
+                <div class="max-h-80 space-y-2 overflow-y-auto">
+                    @foreach ($mapping as $index => $rule)
+                        <div wire:key="mapping-{{ $index }}" class="grid items-center gap-2 sm:grid-cols-3">
+                            <code class="break-all text-sm">{{ $rule['source'] }}</code>
+                            <flux:input wire:model="mapping.{{ $index }}.target" aria-label="نام مقصد {{ $index + 1 }}" />
+                            <flux:select wire:model="mapping.{{ $index }}.type" aria-label="نوع مقصد {{ $index + 1 }}">
+                                <flux:select.option value="auto">خودکار</flux:select.option>
+                                <flux:select.option value="title">عنوان رکورد</flux:select.option>
+                                <flux:select.option value="note">یادداشت رکورد</flux:select.option>
+                                <flux:select.option value="ignore">نادیده گرفتن</flux:select.option>
+                                @foreach (\App\Services\RecordFields::TYPES as $type => $label)
+                                    @if ($type !== 'attachment')
+                                        <flux:select.option wire:key="map-type-{{ $index }}-{{ $type }}" value="{{ $type }}">{{ $label }}</flux:select.option>
+                                    @endif
+                                @endforeach
+                            </flux:select>
+                            <flux:error name="mapping.{{ $index }}.target" />
+                        </div>
+                    @endforeach
+                </div>
+                <flux:checkbox wire:model="currentOnly" label="همه‌ی رکوردها فقط به همین پروژه وارد شوند" description="اگر خاموش باشد، پروژهٔ مقصد در فایل میزکار بررسی می‌شود." />
+                <flux:button size="sm" wire:click="prevalidate">بررسی دوباره و پیش‌نمایش نگاشت</flux:button>
             </div>
 
             {{-- آمار --}}
@@ -280,7 +371,7 @@ new #[Layout('layouts.app')] #[Title('ورود داده به پروژه')] class
                         @foreach ($preview['samples'] as $i => $sample)
                             <div class="p-3 border border-zinc-200 dark:border-zinc-700 rounded-md text-xs">
                                 <div class="flex items-center gap-2 mb-1">
-                                    <span class="font-medium">#{{ $i + 1 }}</span>
+                                    <span class="font-medium">#{{ $sample['line'] }}</span>
                                     @if (! empty($sample['title']))
                                         <span>{{ $sample['title'] }}</span>
                                     @endif
@@ -303,10 +394,8 @@ new #[Layout('layouts.app')] #[Title('ورود داده به پروژه')] class
                     description="اگر خاموش باشد، رکوردهای تکراری UUID جدید می‌گیرند."
                 />
 
-             <flux:checkbox
-    wire:model.live="confirmedBackup"
-    label="تأیید می‌کنم که قبل از ورود داده بکاپ گرفته‌ام"
-/>
+                <flux:checkbox wire:model="queueImport" label="ورود در پس‌زمینه (صف)" description="برای داده‌های حجیم؛ نتیجه را در تاریخچه ببین." />
+                <flux:checkbox wire:model.live="confirmedBackup" label="تأیید می‌کنم که قبل از ورود داده بکاپ گرفته‌ام" />
 
                 @error('confirmedBackup')
                     <flux:text class="text-sm text-red-600">{{ $message }}</flux:text>
@@ -320,7 +409,7 @@ new #[Layout('layouts.app')] #[Title('ورود داده به پروژه')] class
                     variant="primary"
                     icon="cloud-arrow-up"
                     wire:click="import"
-                    :disabled="! $confirmedBackup"
+                    :disabled="! $confirmedBackup || ! empty($preview['errors']) || $errorMessage !== ''"
                 >
                     ورود {{ number_format($preview['total'] ?? 0) }} رکورد
                 </flux:button>
@@ -332,9 +421,12 @@ new #[Layout('layouts.app')] #[Title('ورود داده به پروژه')] class
     @if ($this->importBatches->isNotEmpty())
         <flux:card class="space-y-3">
             <flux:heading size="sm">تاریخچه‌ی ورود داده‌ها</flux:heading>
+            @if ($this->importBatches->whereIn('status', ['processing', 'pending'])->isNotEmpty())
+                <div wire:poll.8s></div>
+            @endif
 
             @foreach ($this->importBatches as $batch)
-                <div class="flex items-center gap-3 p-3 rounded-md border border-zinc-200 dark:border-zinc-700">
+                <div wire:key="batch-{{ $batch->id }}" class="flex items-center gap-3 p-3 rounded-md border border-zinc-200 dark:border-zinc-700">
                     <div class="flex-1 min-w-0">
                         <div class="flex items-center gap-2 flex-wrap">
                             <span class="font-medium text-sm">{{ $batch->original_filename }}</span>
@@ -345,6 +437,7 @@ new #[Layout('layouts.app')] #[Title('ورود داده به پروژه')] class
                                 default => 'amber',
                             } }}">
                                 {{ match($batch->status) {
+                                    'pending' => 'در صف',
                                     'completed' => 'تکمیل‌شده',
                                     'reverted' => 'برگردانده‌شده',
                                     'failed' => 'ناموفق',
@@ -358,9 +451,12 @@ new #[Layout('layouts.app')] #[Title('ورود داده به پروژه')] class
                             · توسط {{ $batch->user?->name ?? '—' }}
                             · {{ $batch->created_at->diffForHumans() }}
                         </div>
+                        @if ($batch->status === 'failed')
+                            <flux:text class="whitespace-pre-line text-sm text-red-600">{{ $batch->error_message }}</flux:text>
+                        @endif
                     </div>
 
-                    @if ($batch->status === 'completed')
+                    @if ($batch->can_revert)
                         <flux:button
                             size="sm"
                             variant="ghost"

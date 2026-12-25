@@ -25,7 +25,7 @@ use Illuminate\Support\Str;
  * @property-read Team $team
  * @property-read User $inviter
  */
-#[Fillable(['team_id', 'phone', 'role', 'invited_by', 'expires_at', 'accepted_at'])]
+#[Fillable(['team_id', 'phone', 'role', 'invited_by', 'expires_at', 'accepted_at', 'project_access'])]
 class TeamInvitation extends Model
 {
     /** @use HasFactory<TeamInvitationFactory> */
@@ -98,6 +98,7 @@ class TeamInvitation extends Model
     {
         return [
             'role' => TeamRole::class,
+            'project_access' => 'array',
             'expires_at' => 'datetime',
             'accepted_at' => 'datetime',
         ];

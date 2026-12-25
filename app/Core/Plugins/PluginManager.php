@@ -19,6 +19,21 @@ class PluginManager
         return $this->registry->sync($modulesPath, $pluginsPath);
     }
 
+    /** @return array<string, PluginManifest> */
+    public function setup(): array
+    {
+        return $this->registry->setup();
+    }
+
+    public function installLocal(string $slug, bool $upgrade = false): Plugin
+    {
+        return $this->registry->installLocal($slug, $upgrade);
+    }
+
+    /**
+     * @param  array<string, mixed>  $settings
+     * @param  array<int, string>  $permissions
+     */
     public function activate(
         string $slug,
         PluginScope $scope,

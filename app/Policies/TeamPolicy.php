@@ -3,6 +3,8 @@
 namespace App\Policies;
 
 use App\Enums\TeamPermission;
+use App\Enums\TeamRole;
+use App\Models\Membership;
 use App\Models\Team;
 use App\Models\User;
 
@@ -64,6 +66,12 @@ class TeamPolicy
     public function updateMember(User $user, Team $team): bool
     {
         return $user->hasTeamPermission($team, TeamPermission::UpdateMember);
+    }
+
+    public function setProjectAccess(User $user, Team $team, Membership $membership): bool
+    {
+        return $membership->team_id === $team->id && $membership->role === TeamRole::Member
+            && ($user->teamRole($team)?->isAtLeast(TeamRole::Admin) ?? false);
     }
 
     /**

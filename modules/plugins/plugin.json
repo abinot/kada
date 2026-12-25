@@ -2,9 +2,9 @@
     "id": "plugins",
     "name": "مدیریت افزونه‌ها",
     "type": "module",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "scopes": ["global", "team"],
     "permissions": [],
     "provider": "Modules\\Plugins\\Main",
-    "description": "نمایش و مدیریت افزونه‌های نصب‌شده"
+    "description": "نصب و ارتقای بسته‌های محلی، تنظیمات و مجوزهای میزکار"
 }

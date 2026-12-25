@@ -23,6 +23,18 @@
             </div>
         @endif
 
+        <div class="space-y-2 rounded-lg bg-zinc-50 p-3 dark:bg-zinc-800">
+            <flux:heading size="sm">خروجی در پس‌زمینه</flux:heading>
+            <flux:text class="text-xs">برای پروژه‌های بزرگ، همهٔ رکوردها را در صف پردازش کن. اگر ستونی برای خروجی انتخاب نکرده‌ای، تمام ستون‌ها ذخیره می‌شوند. پیوست‌ها با نام فایل صادر می‌شوند.</flux:text>
+            <div class="flex flex-wrap gap-2">
+                <flux:button size="sm" wire:click="queueExport('ndjson')">صف NDJSON</flux:button>
+                <flux:button size="sm" wire:click="queueExport('json')">صف JSON</flux:button>
+                @if (! empty($selectedRecords))
+                    <flux:button size="sm" wire:click="queueExport('ndjson', true)">فقط رکوردهای انتخابی</flux:button>
+                @endif
+            </div>
+        </div>
+
         <div class="space-y-2">
             {{-- JSON --}}
             <button
@@ -123,7 +135,7 @@
         <div class="pt-3 border-t border-zinc-200 dark:border-zinc-700">
             <flux:heading size="sm" class="mb-2">خروجی کل میزکار (تیم)</flux:heading>
             <flux:text class="text-xs text-neutral-500 mb-3">
-                همه‌ی پروژه‌ها و رکوردهای تیم {{ $team->name }} در یک فایل.
+                پروژه‌ها و رکوردهای قابل مشاهدهٔ تیم {{ $team->name }} در یک فایل.
             </flux:text>
             <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 <flux:button size="sm" variant="outline" wire:click="exportWorkspace('json')">

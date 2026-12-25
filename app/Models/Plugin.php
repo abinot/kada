@@ -3,9 +3,9 @@
 namespace App\Models;
 
 use App\Enums\PluginType;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Illuminate\Support\Carbon;
 use InvalidArgumentException;
 
 /**
@@ -17,7 +17,7 @@ use InvalidArgumentException;
  * @property string $status
  * @property string|null $path
  * @property array<string, mixed> $manifest
- * @property Carbon|null $installed_at
+ * @property CarbonInterface|null $installed_at
  */
 class Plugin extends Model
 {
@@ -47,6 +47,7 @@ class Plugin extends Model
         });
     }
 
+    /** @return HasMany<PluginActivation, $this> */
     public function activations(): HasMany
     {
         return $this->hasMany(PluginActivation::class);

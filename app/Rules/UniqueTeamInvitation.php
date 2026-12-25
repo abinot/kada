@@ -30,7 +30,7 @@ class UniqueTeamInvitation implements ValidationRule
             ->exists();
 
         if ($isMember) {
-            $fail(__('This user is already a member of the team.'));
+            $fail('این کاربر از قبل عضو میزکار است.');
 
             return;
         }
@@ -45,7 +45,7 @@ class UniqueTeamInvitation implements ValidationRule
             ->exists();
 
         if ($hasPendingInvitation) {
-            $fail(__('An invitation has already been sent to this phone number.'));
+            $fail('برای این شماره قبلاً دعوت‌نامه فرستاده شده است.');
         }
     }
 }

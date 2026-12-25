@@ -1,5 +1,6 @@
 <?php
 
+use App\Concerns\EditsProjectAccess;
 use App\Data\TeamPermissions;
 use App\Enums\TeamRole;
 use App\Models\Team;
@@ -11,10 +12,16 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 
 new class extends Component
 {
+    use EditsProjectAccess;
+
+    #[Locked]
+    public ?int $editingAccess = null;
+
     public Team $teamModel;
 
     public string $teamName = '';
@@ -31,6 +38,7 @@ new class extends Component
 
     public function mount(Team $team): void
     {
+        Gate::authorize('view', $team);
         $this->teamModel = $team;
         $this->teamName = $team->name;
 
@@ -62,22 +70,57 @@ new class extends Component
         $this->redirectRoute('teams.edit', ['team' => $this->teamModel->fresh()->uuid], navigate: true);
     }
 
+    public function hydrate(): void
+    {
+        Gate::authorize('view', $this->teamModel);
+    }
+
     public function updateMember(int $userId, string $role): void
     {
         Gate::authorize('updateMember', $this->teamModel);
 
         $validated = Validator::make(['role' => $role], [
-            'role' => ['required', 'string', Rule::enum(TeamRole::class)],
+            'role' => ['required', 'string', Rule::in(array_column(TeamRole::assignable(), 'value'))],
         ])->validate();
 
         $this->teamModel->memberships()
             ->where('user_id', $userId)
+            ->where('role', '!=', TeamRole::Owner->value)
             ->firstOrFail()
             ->update(['role' => TeamRole::from($validated['role'])]);
 
         $this->populateTeamData();
 
         Flux::toast(variant: 'success', text: 'نقش عضو به‌روزرسانی شد.');
+    }
+
+    public function editAccess(int $userId): void
+    {
+        $membership = $this->teamModel->memberships()->where('user_id', $userId)->firstOrFail();
+        Gate::authorize('setProjectAccess', [$this->teamModel, $membership]);
+        $this->editingAccess = $membership->id;
+        $this->loadProjectAccess($membership->project_access);
+        $this->projectAccess = array_intersect_key($this->projectAccess, $this->accessProjects->keyBy('id')->all());
+        $this->resetValidation();
+        Flux::modal('member-access')->show();
+    }
+
+    protected function accessTeam(): Team
+    {
+        return $this->teamModel;
+    }
+
+    public function saveAccess(): void
+    {
+        DB::transaction(function (): void {
+            $membership = $this->teamModel->memberships()->lockForUpdate()->findOrFail($this->editingAccess);
+            Gate::authorize('setProjectAccess', [$this->teamModel, $membership]);
+            $membership->update(['project_access' => $this->validatedAccess($this->teamModel)]);
+        });
+        $this->editingAccess = null;
+        $this->populateTeamData();
+        Flux::modal('member-access')->close();
+        Flux::toast(variant: 'success', text: 'دسترسی عضو ذخیره شد.');
     }
 
     private function populateTeamData(): void
@@ -93,7 +136,7 @@ new class extends Component
             'is_personal' => $team->is_personal,
         ];
 
-        $this->members = $team->members()->get()->map(fn ($member) => [
+        $this->members = $team->members()->withPivot('project_access')->get()->map(fn ($member) => [
             'id' => $member->id,
             'name' => $member->name,
             'phone' => $member->phone ?? '',
@@ -101,18 +144,20 @@ new class extends Component
             'initials' => $member->initials(),
             'role' => $member->pivot->role->value,
             'role_label' => $member->pivot->role->label(),
+            'access_label' => $member->pivot->role === TeamRole::Member ? ($member->pivot->project_access['label'] ?? '') : '',
         ])->toArray();
 
-        $this->invitations = $team->invitations()
+        $this->invitations = $user->can('cancelInvitation', $team) ? $team->invitations()
             ->whereNull('accepted_at')
+            ->where(fn ($query) => $query->whereNull('expires_at')->orWhere('expires_at', '>', now()))
             ->get()
             ->map(fn ($invitation) => [
                 'code' => $invitation->code,
                 'phone' => $invitation->phone,
                 'role' => $invitation->role->value,
-                'role_label' => $invitation->role->label(),
-                'created_at' => $invitation->created_at->toISOString(),
-            ])->toArray();
+                'role_label' => ($invitation->project_access['label'] ?? '') ?: $invitation->role->label(),
+                'expires' => $invitation->expires_at?->format('Y-m-d H:i'),
+            ])->toArray() : [];
 
         $this->availableRoles = TeamRole::assignable();
 
@@ -182,7 +227,7 @@ new class extends Component
 
                 <div class="space-y-3">
                     @foreach ($members as $member)
-                        <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900" data-test="member-row">
+                        <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900" data-test="member-row" wire:key="member-{{ $member['id'] }}">
                             <div class="flex min-w-0 items-center gap-4">
                                 <flux:avatar :name="$member['name']" :initials="$member['initials']" />
                                 <div class="min-w-0">
@@ -191,7 +236,13 @@ new class extends Component
                                 </div>
                             </div>
 
-                            <div class="flex shrink-0 items-center gap-2">
+                            <div class="flex flex-wrap items-center gap-2">
+                                @if ($member['access_label'])
+                                    <flux:badge size="sm">{{ $member['access_label'] }}</flux:badge>
+                                @endif
+                                @if ($member['role'] === 'member' && $this->permissions->canCreateInvitation)
+                                    <flux:button size="sm" wire:click="editAccess({{ $member['id'] }})">دسترسی‌ها</flux:button>
+                                @endif
                                 @if ($member['role'] !== 'owner' && $this->permissions->canUpdateMember)
                                     <flux:dropdown position="bottom" align="end">
                                         <flux:button variant="outline" size="sm" icon:trailing="chevron-down" data-test="member-role-trigger">
@@ -251,7 +302,7 @@ new class extends Component
 
                     <div class="space-y-3">
                         @foreach ($invitations as $invitation)
-                            <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900" data-test="invitation-row">
+                            <div wire:key="invitation-{{ $invitation['code'] }}" class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900" data-test="invitation-row">
                                 <div class="flex min-w-0 items-center gap-4">
                                     <div class="flex size-10 shrink-0 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-800">
                                         <flux:icon name="device-phone-mobile" class="text-zinc-500" />
@@ -259,6 +310,9 @@ new class extends Component
                                     <div class="min-w-0">
                                         <div class="font-medium" dir="ltr">{{ $invitation['phone'] }}</div>
                                         <flux:text class="text-sm text-zinc-500 dark:text-zinc-400">{{ $invitation['role_label'] }}</flux:text>
+                                        @if ($invitation['expires'])
+                                            <flux:text class="text-xs">مهلت پذیرش: <bdi dir="ltr">{{ $invitation['expires'] }}</bdi></flux:text>
+                                        @endif
                                     </div>
                                 </div>
 
@@ -315,6 +369,15 @@ new class extends Component
 
     @if ($this->permissions->canCreateInvitation)
         <livewire:pages::teams.invite-member-modal :team="$teamModel" />
+        <flux:modal name="member-access" class="w-full max-w-lg">
+            @if ($editingAccess)
+                <form wire:submit="saveAccess" class="space-y-4">
+                    <flux:heading size="lg">تنظیم دسترسی عضو</flux:heading>
+                    @include('partials.project-access', ['projects' => $this->accessProjects])
+                    <flux:button variant="primary" type="submit">ذخیره دسترسی‌ها</flux:button>
+                </form>
+            @endif
+        </flux:modal>
     @endif
 
     @if ($this->permissions->canDeleteTeam && ! $teamData['is_personal'])

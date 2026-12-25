@@ -20,7 +20,7 @@ new class extends Component {
     }
 
     /**
-     * @return \Illuminate\Support\Collection<int, array{code: string, inviter_name: string, team_name: string}>
+     * @return \Illuminate\Support\Collection<int, array{code: string, inviter_name: string, team_name: string, role: string, expires: ?string}>
      */
     #[Computed]
     public function pendingInvitations(): \Illuminate\Support\Collection
@@ -29,6 +29,7 @@ new class extends Component {
 
         return TeamInvitation::query()
             ->with(['inviter', 'team'])
+            ->whereHas('team')
             ->where('phone', $phone)
             ->whereNull('accepted_at')
             ->where(fn ($query) => $query
@@ -40,21 +41,22 @@ new class extends Component {
                 'code' => $invitation->code,
                 'inviter_name' => $invitation->inviter->name,
                 'team_name' => $invitation->team->name,
+                'role' => ($invitation->project_access['label'] ?? '') ?: $invitation->role->label(),
+                'expires' => $invitation->expires_at?->format('Y-m-d H:i'),
             ]);
     }
 
     public function acceptInvitation(string $code): void
     {
-        $invitation = $this->findPendingInvitation($code);
-
         $user = Auth::user();
 
-        DB::transaction(function () use ($user, $invitation) {
+        DB::transaction(function () use ($user, $code): void {
+            $invitation = $this->findPendingInvitation($code);
             $team = $invitation->team;
 
             $team->memberships()->firstOrCreate(
                 ['user_id' => $user->id],
-                ['role' => $invitation->role]
+                ['role' => $invitation->role, 'project_access' => $invitation->project_access]
             );
 
             $invitation->update(['accepted_at' => now()]);
@@ -69,18 +71,17 @@ new class extends Component {
 
     public function declineInvitation(string $code): void
     {
-        $invitation = $this->findPendingInvitation($code);
-
-        $invitation->delete();
+        DB::transaction(fn () => $this->findPendingInvitation($code)->delete());
 
         Flux::toast(variant: 'success', text: 'دعوت رد شد.');
     }
 
-    
     private function findPendingInvitation(string $code): TeamInvitation
     {
         $invitation = TeamInvitation::query()
             ->where('code', $code)
+            ->whereHas('team')
+            ->lockForUpdate()
             ->first();
 
         if (! $invitation) {
@@ -123,12 +124,13 @@ new class extends Component {
 
                 <div class="grid gap-4">
                     @foreach ($this->pendingInvitations as $invitation)
-                        <div data-test="pending-invitation-row" class="rounded-lg border border-zinc-200 p-4 dark:border-zinc-700">
+                        <div wire:key="invite-{{ $invitation['code'] }}" data-test="pending-invitation-row" class="rounded-lg border border-zinc-200 p-4 dark:border-zinc-700">
                             <div class="space-y-1">
                                 <p class="font-medium">{{ $invitation['team_name'] }}</p>
                                 <flux:text class="text-sm text-zinc-500 dark:text-zinc-400">
                                     {{ $invitation['inviter_name'] }} تو را به تیم «{{ $invitation['team_name'] }}» دعوت کرده است.
                                 </flux:text>
+                                <flux:text class="text-sm">نقش: {{ $invitation['role'] }} @if ($invitation['expires']) · مهلت پذیرش: <bdi dir="ltr">{{ $invitation['expires'] }}</bdi> @endif</flux:text>
                             </div>
 
                             <div class="mt-4 flex justify-end gap-2">
@@ -153,6 +155,7 @@ new class extends Component {
                         </div>
                     @endforeach
                 </div>
+                <flux:error name="invitation" />
             </div>
         </flux:modal>
     @endif

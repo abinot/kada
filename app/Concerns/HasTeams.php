@@ -8,6 +8,7 @@ use App\Enums\TeamPermission;
 use App\Enums\TeamRole;
 use App\Models\Membership;
 use App\Models\Team;
+use App\Services\ProjectAccess;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -27,6 +28,16 @@ trait HasTeams
         return $this->belongsToMany(Team::class, 'team_members', 'user_id', 'team_id')
             ->withPivot(['role'])
             ->withTimestamps();
+    }
+
+    /** @return Collection<int, Team> */
+    public function visibleWorkspaces(): Collection
+    {
+        $projects = app(ProjectAccess::class)->visibleProjects($this)->select('projects.id');
+
+        return $this->teams()->with(['projects' => fn ($query) => $query
+            ->whereIn('projects.id', $projects)->orderBy('name')->select(['id', 'name', 'uuid', 'team_id'])])
+            ->orderBy('name')->get();
     }
 
     /**
@@ -147,7 +158,10 @@ trait HasTeams
      */
     public function toUserTeam(Team $team): UserTeam
     {
-        $role = $this->teamRole($team);
+        $pivot = $team->relationLoaded('pivot') ? $team->getRelation('pivot') : null;
+        $role = $pivot?->user_id === $this->id && isset($pivot->role)
+            ? TeamRole::from($pivot->role)
+            : $this->teamRole($team);
 
         return new UserTeam(
             id: $team->id,

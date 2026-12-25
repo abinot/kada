@@ -12,6 +12,7 @@ Route::middleware(['auth'])->group(function () {
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::livewire('settings/appearance', 'pages::settings.appearance')->name('appearance.edit');
     Route::livewire('settings/security', 'pages::settings.security')->name('security.edit');
+    Route::livewire('settings/api-keys', 'pages::settings.api-keys')->name('api-keys.index');
 
     Route::livewire('settings/teams', 'pages::teams.index')->name('teams.index');
 

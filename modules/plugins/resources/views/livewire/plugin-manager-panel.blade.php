@@ -2,7 +2,8 @@
     <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div class="min-w-0">
             <flux:heading size="xl">مدیریت افزونه‌ها</flux:heading>
-            <flux:subheading>افزونه‌های نصب‌شده و وضعیت فعال‌سازی آن‌ها در تیم «{{ $team?->name }}»</flux:subheading>
+            <flux:subheading>تنظیمات و مجوزهای میزکار «{{ $team->name }}»</flux:subheading>
+            <flux:text class="mt-1 text-xs">نصب و ارتقا از پوشهٔ محلی مورد اعتماد سرور برای همهٔ میزکارها انجام می‌شود. غیرفعال‌سازی داده‌ها را نگه می‌دارد.</flux:text>
         </div>
         <div class="flex flex-wrap gap-2">
             <flux:button variant="outline" size="sm" icon="arrow-path" wire:click="refreshPlugins">
@@ -28,7 +29,7 @@
 
     <div class="space-y-4">
         @forelse ($plugins as $plugin)
-            <flux:card class="space-y-4" wire:key="plugin-{{ $plugin['slug'] }}">
+            <flux:card id="plugin-{{ $plugin['slug'] }}" class="space-y-4" wire:key="plugin-{{ $plugin['slug'] }}">
                 <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
                     <div class="space-y-1">
                         <div class="flex flex-wrap items-center gap-2">
@@ -44,7 +45,11 @@
                             @endif
                             <flux:badge size="sm" color="zinc">{{ $plugin['slug'] }}</flux:badge>
                             <flux:badge size="sm" color="zinc">نسخه {{ $plugin['version'] }}</flux:badge>
-                            @if ($plugin['global_fallback'])
+                            @if (! $plugin['installed'])
+                                <flux:badge size="sm" color="blue">آمادهٔ نصب</flux:badge>
+                            @elseif ($plugin['is_module'])
+                                <flux:badge size="sm" color="green">فعال در سامانه</flux:badge>
+                            @elseif ($plugin['global_fallback'])
                                 <flux:badge size="sm" color="amber">فعال از کل سامانه</flux:badge>
                             @elseif ($plugin['team_active'])
                                 <flux:badge size="sm" color="green">فعال در این تیم</flux:badge>
@@ -63,7 +68,14 @@
                     </div>
 
                     <div class="shrink-0 flex flex-wrap gap-2">
-                        @if ($plugin['is_module'])
+                        @if ($plugin['update'])
+                            <flux:button size="sm" wire:click="installLocal('{{ $plugin['slug'] }}', true)" wire:confirm="نسخه و داده‌های افزونه برای همهٔ میزکارها به‌روزرسانی شود؟">
+                                ارتقا به {{ $plugin['update'] }}
+                            </flux:button>
+                        @endif
+                        @if (! $plugin['installed'])
+                            <flux:button size="sm" variant="primary" wire:click="installLocal('{{ $plugin['slug'] }}')">نصب بستهٔ محلی</flux:button>
+                        @elseif ($plugin['is_module'])
                             <flux:badge size="sm" color="zinc">قابل غیرفعال‌سازی نیست</flux:badge>
                         @elseif (! $plugin['supports_team'])
                             <flux:badge size="sm" color="zinc">فقط محدوده سراسری</flux:badge>
@@ -84,19 +96,24 @@
                                 icon="adjustments-horizontal"
                                 wire:click="openSettings('{{ $plugin['slug'] }}')"
                             >
-                                تنظیمات پیشرفته
+                                {{ $plugin['schema'] ? 'تنظیمات' : 'تنظیمات پیشرفته' }}
                             </flux:button>
+                        @endif
+                        @if ($plugin['slug'] === 'reports' && $plugin['team_active'] && \Illuminate\Support\Facades\Route::has('reports.dashboard'))
+                            <flux:button size="sm" :href="route('reports.dashboard', ['current_team' => $team])" wire:navigate>گزارش‌ساز</flux:button>
                         @endif
                     </div>
                 </div>
 
-                @if (! $plugin['is_module'] && $plugin['permissions'] !== [])
+                @if ($plugin['installed'] && ! $plugin['is_module'] && $plugin['permissions'] !== [])
                     <div class="border-t border-zinc-200 dark:border-zinc-700 pt-3 space-y-2">
                         <flux:text class="text-xs text-neutral-500">دسترسی‌ها (مجوزهای این تیم):</flux:text>
                         <div class="flex flex-wrap gap-1.5">
                             @foreach ($plugin['permissions'] as $permission)
                                 <flux:button
                                     type="button"
+                                    wire:key="permission-{{ $plugin['slug'] }}-{{ $permission['name'] }}"
+                                    :disabled="! $plugin['team_active']"
                                     size="xs"
                                     variant="{{ $permission['granted'] ? 'primary' : 'outline' }}"
                                     aria-pressed="{{ $permission['granted'] ? 'true' : 'false' }}"
@@ -108,31 +125,52 @@
                             @endforeach
                         </div>
                     </div>
+                @endif
 
-                    @if ($editingSettingsSlug === $plugin['slug'])
-                        <div class="border-t border-zinc-200 dark:border-zinc-700 pt-3 space-y-3" data-test="plugin-advanced-settings">
-                            <flux:heading size="sm">تنظیمات پیشرفته {{ $plugin['name'] }}</flux:heading>
-                            <flux:text class="text-xs text-neutral-500">
-                                تنظیمات این افزونه برای تیم به‌صورت JSON ذخیره می‌شود.
-                            </flux:text>
-                            @if ($settingsError !== '')
-                                <flux:text class="text-sm text-red-600" role="alert">{{ $settingsError }}</flux:text>
-                            @endif
-                            <label class="sr-only" for="plugin-settings-json-{{ $plugin['slug'] }}">JSON تنظیمات {{ $plugin['name'] }}</label>
-                            <textarea
-                                id="plugin-settings-json-{{ $plugin['slug'] }}"
-                                wire:model="settingsJson"
-                                rows="6"
-                                dir="ltr"
-                                spellcheck="false"
-                                class="w-full rounded-lg border border-zinc-300 bg-white p-2 font-mono text-sm text-zinc-800 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-100"
-                            ></textarea>
-                            <div class="flex gap-2 justify-end">
-                                <flux:button type="button" size="sm" variant="ghost" wire:click="closeSettings">انصراف</flux:button>
-                                <flux:button type="button" size="sm" variant="primary" wire:click="saveSettings">ذخیره تنظیمات</flux:button>
+                @if ($editingSettingsSlug === $plugin['slug'])
+                    <form wire:submit="saveSettings" class="space-y-4 border-t border-zinc-200 pt-4 dark:border-zinc-700" data-test="plugin-advanced-settings">
+                        <flux:heading size="sm">تنظیمات {{ $plugin['name'] }}</flux:heading>
+                        @if ($settingsError !== '')
+                            <flux:text class="text-sm text-red-600" role="alert">{{ $settingsError }}</flux:text>
+                        @endif
+                        @if ($plugin['schema'] !== [])
+                            <div class="grid gap-4 md:grid-cols-2">
+                                @foreach ($plugin['schema'] as $key => $field)
+                                    @continue($field['hidden'] ?? false)
+                                    @if (($field['type'] ?? '') === 'list')
+                                        <div class="col-span-full space-y-3" wire:key="list-{{ $key }}">
+                                            <flux:heading>{{ $field['label'] ?? $key }}</flux:heading>
+                                            <flux:text>{{ $field['help'] ?? '' }}</flux:text>
+                                            @foreach (is_array($settings[$key] ?? null) ? $settings[$key] : [] as $i => $row)
+                                                <fieldset class="grid gap-3 rounded-xl border border-zinc-200 p-4 sm:grid-cols-2 lg:grid-cols-3 dark:border-zinc-700" wire:key="row-{{ $key }}-{{ $i }}">
+                                                    <legend class="px-2 text-sm">{{ $field['label'] ?? $key }} · {{ $i + 1 }}</legend>
+                                                    @foreach ($field['fields'] as $name => $item)
+                                                        @include('plugins-manager::settings-field', ['definition' => $item, 'model' => "settings.$key.$i.$name"])
+                                                    @endforeach
+                                                    <div class="col-span-full flex justify-end">
+                                                        <flux:button type="button" size="sm" variant="danger" wire:click="removeRow('{{ $key }}', {{ $i }})">حذف</flux:button>
+                                                    </div>
+                                                </fieldset>
+                                            @endforeach
+                                            <flux:button type="button" size="sm" wire:click="addRow('{{ $key }}')">افزودن {{ $field['label'] ?? $key }}</flux:button>
+                                        </div>
+                                    @else
+                                        @include('plugins-manager::settings-field', ['definition' => $field, 'model' => "settings.$key"])
+                                    @endif
+                                @endforeach
                             </div>
+                        @endif
+                        @if ($plugin['schema'] === [] || $plugin['legacy_settings'])
+                            <details @if ($plugin['schema'] === [] || $errors->has('settingsJson')) open @endif>
+                                <summary class="mb-2 cursor-pointer text-sm">تنظیمات پیشرفته</summary>
+                                <flux:textarea label="گزینه‌های تکمیلی (JSON)" wire:model="settingsJson" rows="6" dir="ltr" spellcheck="false" />
+                            </details>
+                        @endif
+                        <div class="flex justify-end gap-2">
+                            <flux:button type="button" size="sm" variant="ghost" wire:click="closeSettings">انصراف</flux:button>
+                            <flux:button type="submit" size="sm" variant="primary">ذخیره تنظیمات</flux:button>
                         </div>
-                    @endif
+                    </form>
                 @endif
             </flux:card>
         @empty

@@ -12,6 +12,8 @@ new #[Layout('layouts.app')] #[Title('ویرایش پروژه')] class extends C
     public $team;
     public Project $project;
 
+    public bool $protectManagerRecords = false;
+
     #[Validate('required|string|max:255')]
     public string $name = '';
 
@@ -24,14 +26,21 @@ new #[Layout('layouts.app')] #[Title('ویرایش پروژه')] class extends C
         abort_if(! $this->team, 403);
         abort_if($project->team_id !== $this->team->id, 404);
 
+        $this->authorize('update', $project);
         $this->project = $project;
+        $this->protectManagerRecords = (bool) $project->protect_manager_records;
         $this->name = $project->name;
         $this->description = $project->description ?? '';
     }
 
     public function save()
     {
+        $this->authorize('update', $this->project);
         $this->validate();
+
+        if (auth()->user()->can('protectRecords', $this->project)) {
+            $this->project->protect_manager_records = $this->protectManagerRecords;
+        }
 
         $this->project->update([
             'name' => $this->name,
@@ -55,6 +64,9 @@ new #[Layout('layouts.app')] #[Title('ویرایش پروژه')] class extends C
         <form wire:submit="save" class="space-y-6 mt-6">
             <flux:input wire:model="name" label="نام پروژه" required />
             <flux:textarea wire:model="description" label="توضیحات" rows="4" />
+            @can('protectRecords', $project)
+                <flux:checkbox wire:model="protectManagerRecords" label="فقط مدیران بتوانند رکوردهای ساخته‌شده توسط مدیر یا مالک را ویرایش یا حذف کنند" />
+            @endcan
 
             <div class="flex gap-2">
                 <flux:button type="submit" variant="primary">
@@ -70,4 +82,7 @@ new #[Layout('layouts.app')] #[Title('ویرایش پروژه')] class extends C
             </div>
         </form>
     </flux:card>
+    @can('protectRecords', $project)
+        <livewire:project-member-access :project="$project" />
+    @endcan
 </div>

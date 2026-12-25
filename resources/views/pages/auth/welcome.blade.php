@@ -48,7 +48,7 @@
 
                 <flux:button
                     variant="primary"
-                    :href="route('khoneh', array_filter(['invitation' => $invitationCode ?? null]))"
+                    :href="route('khoneh.dashboard', array_filter(['invitation' => $invitationCode ?? null]))"
                     data-test="welcome-dashboard-link"
                     wire:navigate
                 >

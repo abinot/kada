@@ -35,6 +35,7 @@ class PluginActivation extends Model
         'permissions' => 'array',
     ];
 
+    /** @return BelongsTo<Plugin, $this> */
     public function plugin(): BelongsTo
     {
         return $this->belongsTo(Plugin::class);

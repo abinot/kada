@@ -1,5 +1,6 @@
 @foreach ($nodes as $node)
     <div
+        wire:key="value-{{ $node->id }}"
         class="border-s-2 border-neutral-200 dark:border-neutral-700 ps-2 sm:ps-4 my-2"
         style="margin-inline-start: {{ min($level * 0.75, 3) }}rem"
     >
@@ -9,26 +10,12 @@
                 <div class="text-xs text-neutral-400">{{ $node->label }}</div>
             @endif
             <div class="text-xs text-neutral-400 bg-neutral-100 dark:bg-neutral-800 px-1.5 py-0.5 rounded">
-                {{ $node->value_type }}
+                {{ \App\Services\RecordFields::TYPES[$node->value_type] ?? $node->value_type }}
             </div>
         </div>
 
         <div class="mt-1">
-            @php $value = $node->typedValue(); @endphp
-
-            @if (is_bool($value))
-                @if ($value)
-                    <flux:badge color="green" size="sm">بله</flux:badge>
-                @else
-                    <flux:badge color="zinc" size="sm">خیر</flux:badge>
-                @endif
-            @elseif ($value instanceof \DateTimeInterface)
-                {{ $value->toDateTimeString() }}
-            @elseif (is_null($value) || $value === '')
-                <span class="text-neutral-400">—</span>
-            @else
-                <span class="whitespace-pre-line">{{ $value }}</span>
-            @endif
+            @include('pages.projects.records.partials.field-value', ['field' => $node])
         </div>
 
         @if ($node->children->isNotEmpty())

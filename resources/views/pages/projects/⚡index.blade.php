@@ -1,8 +1,10 @@
 <?php
 
-use App\Models\Project;
-use Livewire\Attributes\Computed;
+use App\Models\Team;
+use App\Services\ProjectAccess;
 use App\Support\TeamContext;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Component;
@@ -12,20 +14,24 @@ new #[Layout('layouts.app')] #[Title('پروژه‌ها')] class extends Compone
 {
     use WithPagination;
 
-    public $team;
+    public Team $team;
 
     public function mount(): void
     {
-        $this->team = TeamContext::resolve($project ?? null);
-        abort_if(! $this->team, 403, 'تیم فعلی انتخاب نشده است.');
+        $team = TeamContext::resolve();
+        abort_unless($team, 403);
+        $this->team = $team;
     }
 
     #[Computed]
-    public function projects()
+    public function projects(): LengthAwarePaginator
     {
-        return Project::query()
+        $this->authorize('view', $this->team);
+
+        return app(ProjectAccess::class)->visibleProjects(auth()->user())
             ->where('team_id', $this->team->id)
             ->orderByDesc('created_at')
+            ->orderByDesc('id')
             ->paginate(70);
     }
 };
@@ -38,14 +44,17 @@ new #[Layout('layouts.app')] #[Title('پروژه‌ها')] class extends Compone
             <flux:subheading>پروژه‌های تیم «{{ $team->name }}»</flux:subheading>
         </div>
 
+        @can('create', [\App\Models\Project::class, $team])
         <flux:button :href="route('projects.create', ['current_team' => $team->uuid])" icon="plus">
             پروژه جدید
         </flux:button>
+        @endcan
     </div>
 
     @if ($this->projects->isEmpty())
         <flux:card class="text-center py-16">
             <flux:text>هنوز پروژه‌ای ساخته نشده است.</flux:text>
+            @can('create', [\App\Models\Project::class, $team])
             <div class="mt-4">
                 <flux:button
                     :href="route('projects.create', ['current_team' => $team->uuid])"
@@ -54,11 +63,12 @@ new #[Layout('layouts.app')] #[Title('پروژه‌ها')] class extends Compone
                     اولین پروژه را بساز
                 </flux:button>
             </div>
+            @endcan
         </flux:card>
     @else
         <div class="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             @foreach ($this->projects as $project)
-                <flux:card>
+                <flux:card wire:key="project-{{ $project->id }}">
                     <flux:heading>
                         <a
                             href="{{ route('projects.show', ['current_team' => $team->uuid, 'project' => $project]) }}"
@@ -79,6 +89,7 @@ new #[Layout('layouts.app')] #[Title('پروژه‌ها')] class extends Compone
                         >
                             مشاهده
                         </flux:button>
+                        @can('update', $project)
                         <flux:button
                             :href="route('projects.edit', ['current_team' => $team->uuid, 'project' => $project])"
                             size="sm"
@@ -88,6 +99,7 @@ new #[Layout('layouts.app')] #[Title('پروژه‌ها')] class extends Compone
                         >
                             ویرایش
                         </flux:button>
+                        @endcan
                     </div>
                 </flux:card>
             @endforeach

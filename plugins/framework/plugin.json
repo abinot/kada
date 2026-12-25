@@ -2,7 +2,7 @@
     "id": "framework",
     "name": "چهارچوب",
     "type": "plugin",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "scopes": [
         "global",
         "user",
@@ -25,6 +25,12 @@
     "description": "ساخت چهارچوب برای ثبت سریع‌تر و معتبر رکوردها",
     "official": true,
     "mandatory": true,
+    "legacy_settings": true,
+    "settings": {
+        "default_mode": {"type": "select", "label": "حالت پیش‌فرض چهارچوب جدید", "options": {"loose": "آزاد", "strict": "سخت‌گیرانه"}},
+        "days_before": {"type": "integer", "label": "شروع یادآوری چند روز قبل از سررسید", "min": 0, "max": 365, "help": "پیش‌فرض: ۷ روز"},
+        "interval_days": {"type": "integer", "label": "فاصلهٔ یادآوری‌ها به روز", "min": 1, "max": 365, "help": "پیش‌فرض: هر روز"}
+    },
     "permission_labels": {
         "frameworks.read": "خواندن چهارچوب‌ها",
         "frameworks.write": "نوشتن روی چهارچوب‌ها",
